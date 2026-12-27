@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 from .books import OUTPUTS
-from .core import Job, convert
+from .core import Job, confirm_outputs, convert
 from .models import DEVICES, LANGUAGES, MODELS
 
 
@@ -23,7 +23,11 @@ def main():
     sub.add_argument("--format", dest="fmt", choices=OUTPUTS, default="epub")
     sub.add_argument("--output", type=Path, help="Output directory")
     sub.add_argument("--weights", type=Path, help="Local Transformers model directory")
-    sub.add_argument("--overwrite", action="store_true")
+    sub.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace existing editions without asking",
+    )
     sub.add_argument(
         "--resume",
         action="store_true",
@@ -52,8 +56,18 @@ def main():
                 flush=True,
             )
 
+        def ask_overwrite(paths):
+            print("Existing editions:", *paths, sep="\n", file=sys.stderr)
+            print("Overwrite these files? [y/N] ", end="", file=sys.stderr, flush=True)
+            return sys.stdin.readline().strip().lower() in {"y", "yes"}
+
         try:
-            paths = convert(Job(**args), progress)
+            job = Job(**args)
+            if sys.stdin.isatty() and not job.overwrite:
+                job = confirm_outputs(job, ask_overwrite)
+                if job is None:
+                    parser.exit(1, "Cancelled. Files unchanged.\n")
+            paths = convert(job, progress)
         except KeyboardInterrupt:
             parser.exit(130, "\nCancelled.\n")
         except Exception as error:

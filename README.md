@@ -36,6 +36,8 @@ For **PDF, MOBI and AZW3 output**, install [Calibre](https://calibre-ebook.com/)
 
 Choose one of the eight **Output Format** keys in the desktop app or use `--format pdf`, `--format mobi` or `--format azw3` in the terminal. [See the layout guide](docs/guide.md#reading-layout) for paragraph rules, justified text and tips on exporting several formats from one translation.
 
+If an edition already exists, the desktop app and interactive terminal list the affected files and ask before replacing them. Cancel keeps the files unchanged. For scripts, use `--overwrite` to explicitly allow replacement.
+
 ## Languages
 
 All 22 languages below are available as **both source and target**. Choose two different languages. Use the same codes for `--source` and `--target`. Run `libris list` to see the languages and models in your installed version.

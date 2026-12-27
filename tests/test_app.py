@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from bs4 import BeautifulSoup
 
 from libris import books, models
-from libris.core import Job, convert
+from libris.core import Job, confirm_outputs, convert, output_paths
 
 
 class BookTests(unittest.TestCase):
@@ -218,6 +218,70 @@ class BookTests(unittest.TestCase):
         )
         with self.assertRaises(FileExistsError):
             convert(job)
+
+    @patch("libris.models.transformer")
+    def test_confirmation_only_covers_listed_files(self, load):
+        job = Job(self.book, "en", "es", fmt="txt")
+        first, second = output_paths(job)
+        first.write_text("Old translation")
+        approved = confirm_outputs(job, lambda paths: paths == (first,))
+
+        def translate(line):
+            second.write_text("Another job")
+            return "Hola."
+
+        load.return_value = translate
+        with self.assertRaises(FileExistsError):
+            convert(approved)
+        self.assertEqual(first.read_text(), "Old translation")
+        self.assertEqual(second.read_text(), "Another job")
+
+    @patch("libris.models.transformer")
+    def test_overwrite_dialog(self, load):
+        from PySide6.QtCore import QSettings, QTimer
+
+        from libris.gui import QApplication, Window
+
+        app = QApplication.instance() or QApplication([])
+        window = Window(
+            QSettings(str(self.book.with_suffix(".ini")), QSettings.Format.IniFormat)
+        )
+        window.path.setText(str(self.book))
+        window.formats.button(books.OUTPUTS.index("txt")).click()
+        first, second = output_paths(Job(self.book, "en", "es", fmt="txt"))
+        first.write_text("Old translation")
+        messages = []
+
+        def answer(accept):
+            dialog = app.activeModalWidget()
+            messages.append(dialog.informativeText())
+            if accept:
+                next(
+                    button
+                    for button in dialog.buttons()
+                    if button.text() == "Overwrite"
+                ).click()
+            else:
+                dialog.defaultButton().click()
+
+        QTimer.singleShot(0, lambda: answer(False))
+        window.start.click()
+        self.assertIn(first.name, messages[0])
+        self.assertNotIn(second.name, messages[0])
+        self.assertIsNone(window.worker)
+        load.assert_not_called()
+        self.assertEqual(first.read_text(), "Old translation")
+        self.assertFalse(second.exists())
+        second.write_text("Old bilingual")
+        load.return_value = lambda line: "Hola."
+        QTimer.singleShot(0, lambda: answer(True))
+        window.start.click()
+        self.assertTrue(window.worker.wait(10000))
+        app.processEvents()
+        for path in (first, second):
+            self.assertIn(path.name, messages[1])
+            self.assertIn("Hola.", path.read_text())
+        window.close()
 
     def test_invalid_input(self):
         with self.assertRaises(ValueError):

@@ -29,11 +29,11 @@ LANGUAGES = {
     "fi": ("Finnish", "fin_Latn"),
 }
 MODELS = {
-    "opus": "OPUS-MT · small CPU model, pair-specific",
+    "opus": "OPUS-MT · small CPU model",
     "nllb-600m": "NLLB · 600M distilled",
     "nllb-1.3b": "NLLB · 1.3B",
     "nllb-3.3b": "NLLB · 3.3B",
-    **{f"gemma-{n}b": f"TranslateGemma · {n}B via Ollama" for n in (4, 12, 27)},
+    **{f"gemma-{n}b": f"TranslateGemma · {n}B" for n in (4, 12, 27)},
     "hy-mt3": "Hy-MT3 · via llama-server",
 }
 DEVICES = ["auto", "cpu", "cuda"]

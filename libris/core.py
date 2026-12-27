@@ -1,5 +1,5 @@
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,6 +18,46 @@ class Job:
     weights: Path | None = None
     overwrite: bool = False
     resume: bool = False
+    confirmed: tuple[Path, ...] = ()
+
+
+def output_paths(job):
+    path = job.path.resolve(strict=True)
+    folder = job.output or path.parent
+    return [
+        folder / f"{path.stem}.{suffix}.{job.fmt}"
+        for suffix in (job.target, f"{job.source}-{job.target}.bilingual")
+    ]
+
+
+def conflicts(job, targets):
+    existing = []
+    for dest in targets:
+        if dest.exists():
+            if dest.samefile(job.path) or not dest.is_file():
+                raise FileExistsError(
+                    f"Cannot replace the source book or a folder: {dest}"
+                )
+        elif not dest.is_symlink():
+            continue
+        if not job.overwrite and dest not in job.confirmed:
+            existing.append(dest)
+    return tuple(existing)
+
+
+def confirm_outputs(job, ask):
+    existing = conflicts(job, output_paths(job))
+    if not existing:
+        return job
+    if not ask(existing):
+        return None
+    return replace(job, confirmed=existing)
+
+
+def check_outputs(job, targets):
+    existing = conflicts(job, targets)
+    if existing:
+        raise FileExistsError(f"File already exists: {existing[0]}")
 
 
 def convert(job, progress=lambda done, total, msg: None, cancelled=lambda: False):
@@ -32,13 +72,8 @@ def convert(job, progress=lambda done, total, msg: None, cancelled=lambda: False
     path = job.path.resolve(strict=True)
     folder = job.output or path.parent
     folder.mkdir(parents=True, exist_ok=True)
-    targets = [
-        folder / f"{path.stem}.{suffix}.{job.fmt}"
-        for suffix in (job.target, f"{job.source}-{job.target}.bilingual")
-    ]
-    for dest in targets:
-        if dest.exists() and (dest.samefile(path) or not job.overwrite):
-            raise FileExistsError(f"File already exists: {dest}")
+    targets = output_paths(job)
+    check_outputs(job, targets)
     progress(0, 0, "Reading book…")
     paragraphs = list(books.read_book(path, job.source))
     metadata = books.metadata(path)
@@ -102,6 +137,8 @@ def convert(job, progress=lambda done, total, msg: None, cancelled=lambda: False
                 bool(i),
                 metadata,
             )
+        # Another process may have created an edition during translation.
+        check_outputs(job, targets)
         for dest in targets:
             (Path(temp) / dest.name).replace(dest)
     return targets

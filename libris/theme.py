@@ -67,26 +67,28 @@ def stylesheet(dark):
         key, shadow, teal, hot = "#eee2bc", "#a09676", "#27bcb3", "#ff693b"
     return f"""
     QWidget {{color:{ink}; background: transparent; font: 14px "Inter", "Segoe UI", sans-serif;}}
-    QWidget#window, QScrollArea, QWidget#surface {{background:{base}; border:0;}}
+    QWidget#window, QMessageBox, QScrollArea, QWidget#surface {{background:{base}; border:0;}}
     QFrame#panel {{background:{panel};border:1px solid {line};border-radius:16px;}}
     QLabel#title {{font: bold 27px "DejaVu Sans Mono", "Consolas", monospace;letter-spacing:1px;}}
     QLabel#caption, QLabel#label, QLabel#status {{font: bold 12px "DejaVu Sans Mono","Consolas",monospace;letter-spacing:1px;color:{muted};}}
     QLabel#status {{color:{("#42cec5" if dark else "#006a66")};letter-spacing:0;}}
     QLabel#hint {{color:{muted}; font-size:13px;}}
     QLabel#number {{color:{("#ff805b" if dark else "#ad310b")};font:bold 13px "DejaVu Sans Mono","Consolas",monospace;}}
-    QLineEdit,QComboBox,QTextEdit {{background:{field};border:1px solid {edge};border-radius:7px;padding:7px 10px;selection-background-color:#176e6c;selection-color:white;}}
+    QLineEdit,QComboBox,QTextEdit {{background:{field};border:1px solid {edge};border-radius:7px;padding:10px 14px;selection-background-color:#176e6c;selection-color:white;}}
     QLineEdit,QTextEdit {{placeholder-text-color:{muted};}}
+    QComboBox QAbstractItemView::item {{padding:7px 12px;}}
     QComboBox QAbstractItemView {{background:{field};color:{ink};selection-background-color:{teal};selection-color:#10100f;outline:0;}}
     QPushButton {{background:{key};color:#211f17;border:1px solid {shadow};border-bottom:4px solid {shadow};
-                   border-radius:8px; padding:6px 12px;font:bold 13px "DejaVu Sans Mono","Consolas",monospace;}}
-    QPushButton#mode {{background:{panel};color:{ink};border-color:{line};padding:6px 10px;}}
+                   border-radius:8px; padding:9px 16px;font:bold 13px "DejaVu Sans Mono","Consolas",monospace;}}
+    QPushButton#mode {{background:{panel};color:{ink};border-color:{line};padding:9px 14px;}}
     QPushButton#mode:checked, QPushButton#format:checked, QPushButton#swap {{background:{teal};color:#0a2522;border-color:#117570;}}
-    QPushButton#format {{padding:9px 5px;font-size:14px;}}
-    QPushButton#swap {{font-size:18px;padding:2px 12px;}}
-    QPushButton#primary {{background:{hot};color:#1b130d;border-color:#b23b1e;padding:12px 21px;font-size:15px;}}
+    QPushButton#format {{padding:12px 10px;font-size:14px;}}
+    QPushButton#swap {{font-size:18px;padding:5px 15px;}}
+    QPushButton#overwrite {{background:{hot};color:#1b130d;border-color:#b23b1e;}}
+    QPushButton#primary {{background:{hot};color:#1b130d;border-color:#b23b1e;padding:14px 24px;font-size:15px;}}
     QPushButton:hover, QPushButton#mode:hover, QPushButton#format:hover, QPushButton#swap:hover, QPushButton#primary:hover {{border-color:{ink};}}
-    QPushButton:pressed {{border-bottom-width:1px;padding-top:9px;}}
-    QCheckBox {{font-size:13px;spacing:7px;}}
+    QPushButton:pressed {{border-bottom-width:2px;}}
+    QCheckBox {{font-size:13px;spacing:10px;}}
     QCheckBox::indicator {{width:14px;height:14px;border:1px solid {line};background:{field};border-radius:4px;}}
     QCheckBox::indicator:checked {{background:{teal};border:3px solid {field};width:10px;height:10px;}}
     QProgressBar {{border:0;background:{edge};border-radius:3px;max-height:6px;}}

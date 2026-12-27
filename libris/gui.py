@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QThread, QUrl, Signal
+from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from .books import CALIBRE_OUTPUTS, INPUTS, OUTPUTS
-from .core import Job, convert
+from .core import Job, confirm_outputs, convert
 from .models import DEVICES, LANGUAGES, MODELS, external
 from .theme import BookMark, stylesheet
 
@@ -65,8 +66,8 @@ def panel(parent, number, title):
     box = QFrame()
     box.setObjectName("panel")
     layout = QVBoxLayout(box)
-    layout.setContentsMargins(17, 12, 17, 14)
-    layout.setSpacing(9)
+    layout.setContentsMargins(20, 16, 20, 18)
+    layout.setSpacing(13)
     heading = QHBoxLayout()
     heading.addWidget(label(number, "number"))
     heading.addWidget(label(title, "caption"))
@@ -96,14 +97,14 @@ class Window(QWidget):
         surface.setObjectName("surface")
         scroll.setWidget(surface)
         root = QVBoxLayout(surface)
-        root.setContentsMargins(22, 16, 22, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(26, 20, 26, 10)
+        root.setSpacing(16)
         top = QHBoxLayout()
-        top.setSpacing(12)
+        top.setSpacing(16)
         self.emblem = BookMark()
         top.addWidget(self.emblem)
         heading = QVBoxLayout()
-        heading.setSpacing(2)
+        heading.setSpacing(5)
         heading.addWidget(label("LIBRIS UNIVERSALIS", "title"))
         heading.addWidget(label("LOCAL BOOK TRANSLATOR", "caption"))
         top.addLayout(heading)
@@ -119,13 +120,13 @@ class Window(QWidget):
         self.form = QWidget()
         form = QVBoxLayout(self.form)
         form.setContentsMargins(0, 0, 0, 0)
-        form.setSpacing(12)
+        form.setSpacing(16)
         root.addWidget(self.form)
 
         files = panel(form, "01", "BOOK FILES")
         grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(8)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(12)
         files.addLayout(grid)
 
         def field(layout, row, title, hint, file=False):
@@ -158,7 +159,7 @@ class Window(QWidget):
         self.path, _ = field(grid, 0, "SOURCE", "Choose a book to translate", True)
         self.folder, _ = field(grid, 1, "SAVE IN", "Same folder as the book")
         controls = QHBoxLayout()
-        controls.setSpacing(12)
+        controls.setSpacing(16)
         form.addLayout(controls)
         options = panel(controls, "02", "TRANSLATION")
         controls.setStretch(0, 3)
@@ -176,11 +177,13 @@ class Window(QWidget):
         switch.setAccessibleName("Swap languages")
         switch.clicked.connect(self.swap)
         languages = QHBoxLayout()
+        languages.setSpacing(14)
         languages.addWidget(self.source, 1)
         languages.addWidget(switch)
         languages.addWidget(self.target, 1)
         options.addLayout(languages)
         engine = QHBoxLayout()
+        engine.setSpacing(14)
         self.model = menu(MODELS)
         self.model.setAccessibleName("Model")
         self.model.setSizeAdjustPolicy(
@@ -193,8 +196,9 @@ class Window(QWidget):
         engine.addWidget(self.device)
         options.addLayout(engine)
         local = QGridLayout()
+        local.setSpacing(14)
         self.weights, self.browse_weights = field(
-            local, 0, "WEIGHTS", "Optional local model folder"
+            local, 0, "WEIGHTS", "Local folder (optional)"
         )
         options.addLayout(local)
         self.hint = label("", "hint")
@@ -206,7 +210,7 @@ class Window(QWidget):
         controls.setStretch(1, 2)
         self.formats = QButtonGroup(self)
         keys = QGridLayout()
-        keys.setSpacing(7)
+        keys.setSpacing(11)
         for i, fmt in enumerate(OUTPUTS):
             key = QPushButton(fmt.upper())
             key.setObjectName("format")
@@ -224,10 +228,7 @@ class Window(QWidget):
         flags = QHBoxLayout()
         flags.setContentsMargins(4, 0, 4, 0)
         self.resume = QCheckBox("Save plaintext pairs for resuming")
-        self.overwrite = QCheckBox("Replace existing editions")
         flags.addWidget(self.resume)
-        flags.addSpacing(15)
-        flags.addWidget(self.overwrite)
         flags.addStretch()
         form.addLayout(flags)
 
@@ -250,8 +251,9 @@ class Window(QWidget):
         self.bar.setValue(0)
         preview.addWidget(self.bar)
         actions = QHBoxLayout()
+        actions.setSpacing(14)
         outer.addLayout(actions)
-        actions.setContentsMargins(22, 0, 22, 17)
+        actions.setContentsMargins(26, 10, 26, 20)
         self.open = QPushButton("OPEN OUTPUT FOLDER")
         self.open.clicked.connect(
             lambda: QDesktopServices.openUrl(
@@ -277,7 +279,7 @@ class Window(QWidget):
         )
         self.apply_mode(self.settings.value("theme", "dark"))
         screen = self.screen().availableGeometry()
-        self.resize(min(910, screen.width() - 40), min(740, screen.height() - 70))
+        self.resize(min(1000, screen.width() - 40), min(848, screen.height() - 70))
 
     def apply_mode(self, mode):
         dark = mode != "light"
@@ -326,6 +328,27 @@ class Window(QWidget):
             hint = "Noncommercial research model. First use downloads weights."
         self.hint.setText(hint)
 
+    def ask_overwrite(self, paths):
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Overwrite existing files?")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(
+            "Overwrite the existing edition?"
+            if len(paths) == 1
+            else "Overwrite both existing editions?"
+        )
+        names = "\n".join(path.name for path in paths)
+        dialog.setInformativeText(f"{names}\n\nFolder: {paths[0].absolute().parent}")
+        cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
+        overwrite = dialog.addButton(
+            "Overwrite", QMessageBox.ButtonRole.DestructiveRole
+        )
+        overwrite.setObjectName("overwrite")
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        return dialog.clickedButton() is overwrite
+
     def translate(self):
         if self.worker and self.worker.isRunning():
             self.worker.requestInterruption()
@@ -347,9 +370,17 @@ class Window(QWidget):
             Path(self.weights.text())
             if self.weights.text() and not external(model)
             else None,
-            self.overwrite.isChecked(),
-            self.resume.isChecked(),
+            resume=self.resume.isChecked(),
         )
+        try:
+            job = confirm_outputs(job, self.ask_overwrite)
+        except OSError as error:
+            self.status.setText("Check output folder")
+            self.preview.setPlainText(str(error))
+            return
+        if job is None:
+            self.status.setText("Cancelled · files unchanged")
+            return
         self.worker = Worker(job)
         self.worker.update.connect(self.progress)
         self.worker.finished.connect(self.finished)

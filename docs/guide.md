@@ -42,7 +42,7 @@ libris translate novel.epub --source en --target hu --model nllb-600m --format h
 libris translate --help
 ```
 
-The sample translation writes `editions/story.es.epub` and `editions/story.en-es.bilingual.epub`. By default, files go next to the input. Existing editions require explicit `--overwrite`. Stop with Cancel or Ctrl+C.
+The sample translation writes `editions/story.es.epub` and `editions/story.en-es.bilingual.epub`. By default, files go next to the input. The app lists existing editions and asks before replacing them. Cancel keeps the files unchanged. Noninteractive commands require `--overwrite` to replace files. Stop with Cancel or Ctrl+C.
 
 ## Terminal reference
 
@@ -56,7 +56,7 @@ Run `libris translate PATH --source CODE --target CODE` with a file path and two
 | `--format` | `epub` | Choose `epub`, `html`, `txt`, `docx`, `rtf`, `pdf`, `mobi` or `azw3` for both editions. |
 | `--output` | Input directory | Set a destination folder. Missing directories are created. |
 | `--resume` | Off | Save sentence pairs on disk and reuse matches. |
-| `--overwrite` | Off | Allow existing editions with matching names to be replaced. |
+| `--overwrite` | Off | Replace existing editions without asking. |
 
 The CLI sends progress to standard error and prints the two finished paths to standard output. Filenames depend on the input stem, languages and format. Use different folders to compare models.
 
@@ -102,4 +102,4 @@ libris translate examples/story.txt --source en --target es --output editions --
 | DOC or Kindle import fails, or PDF or Kindle export fails | Run `soffice --version` or `ebook-convert --version` in the same terminal. Restart it after changing PATH. |
 | Empty or scrambled PDF text | Try selecting and copying text in a PDF reader. Run OCR or use an EPUB or TXT source if the reading order is wrong. |
 | Local server connection fails | Check the [server port, loaded model and launch command](models.md). |
-| Existing file error | Choose another output folder, or deliberately enable replacement to regenerate both editions. |
+| Existing file error | Choose another output folder or use `--overwrite` in a script to allow replacement. |
