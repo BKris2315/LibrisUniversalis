@@ -1,0 +1,100 @@
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from . import books, models
+
+
+@dataclass(frozen=True)
+class Job:
+    path: Path
+    source: str
+    target: str
+    model: str = "opus"
+    device: str = "auto"
+    fmt: str = "epub"
+    output: Path | None = None
+    weights: Path | None = None
+    overwrite: bool = False
+    resume: bool = False
+
+
+def convert(job, progress=lambda done, total, msg: None, cancelled=lambda: False):
+    if job.source == job.target:
+        raise ValueError("Choose two different languages.")
+    if models.external(job.model) and (job.weights or job.device != "auto"):
+        raise ValueError("Set device and weights in the local server for this model.")
+    path = job.path.resolve(strict=True)
+    folder = job.output or path.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    targets = [
+        folder / f"{path.stem}.{suffix}.{job.fmt}"
+        for suffix in (job.target, f"{job.source}-{job.target}.bilingual")
+    ]
+    for dest in targets:
+        if dest.exists() and (dest.samefile(path) or not job.overwrite):
+            raise FileExistsError(f"File already exists: {dest}")
+    progress(0, 0, "Reading book…")
+    lines = list(books.sentences(path, job.source))
+    if not lines:
+        raise ValueError("No readable text. Scanned pages need OCR first.")
+    progress(0, len(lines), "Preparing translation…")
+    cache = folder / ".libris.sqlite" if job.resume else ":memory:"
+    db = sqlite3.connect(cache)
+    pairs = []
+    try:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS translations (profile TEXT, original TEXT, result TEXT, PRIMARY KEY(profile,original))"
+        )
+        profile = repr(
+            (
+                job.model,
+                job.source,
+                job.target,
+                job.weights.resolve() if job.weights else None,
+            )
+        )
+        translate = None
+        for line in lines:
+            if cancelled():
+                raise InterruptedError("Translation cancelled.")
+            key = (profile, line)
+            row = db.execute(
+                "SELECT result FROM translations WHERE profile=? AND original=?", key
+            ).fetchone()
+            if row:
+                result = row[0]
+            else:
+                if translate is None:
+                    translate = (
+                        models.server
+                        if models.external(job.model)
+                        else models.transformer
+                    )(job)
+                result = models.translate_full(line, translate)
+                with db:
+                    db.execute(
+                        "INSERT OR REPLACE INTO translations VALUES (?,?,?)",
+                        (*key, result),
+                    )
+            pairs.append((line, result))
+            progress(len(pairs), len(lines), f"{line}\n{result}")
+    finally:
+        db.close()
+    if cancelled():
+        raise InterruptedError("Translation cancelled.")
+    progress(len(lines), len(lines), "Writing editions…")
+    with TemporaryDirectory(dir=folder) as temp:
+        for i, dest in enumerate(targets):
+            books.render(
+                Path(temp) / dest.name,
+                pairs,
+                job.source,
+                job.target,
+                bool(i),
+                dest.stem,
+            )
+        for dest in targets:
+            (Path(temp) / dest.name).replace(dest)
+    return targets
