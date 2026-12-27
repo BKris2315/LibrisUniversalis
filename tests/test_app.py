@@ -2,10 +2,12 @@ import json
 import os
 import shutil
 import unittest
+from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 from zipfile import ZipFile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -14,6 +16,8 @@ from bs4 import BeautifulSoup
 
 from libris import books, models
 from libris.core import Job, confirm_outputs, convert, output_paths
+
+HAS_MODELS = find_spec("torch") and find_spec("transformers")
 
 
 class BookTests(unittest.TestCase):
@@ -297,6 +301,36 @@ class BookTests(unittest.TestCase):
         )
 
     @patch("libris.models.build_opener")
+    def test_ollama_diagnostics(self, opener):
+        translate = models.server(Job(self.book, "en", "es", model="gemma-4b"))
+        client = opener.return_value
+        for error, expected in [
+            (URLError(ConnectionRefusedError("refused")), "ollama serve"),
+            (URLError(TimeoutError()), "timed out"),
+            (
+                HTTPError("local", 500, "memory", {}, BytesIO(b"out of memory")),
+                "out of memory",
+            ),
+            (
+                HTTPError(
+                    "local",
+                    404,
+                    "missing",
+                    {},
+                    BytesIO(b'{"error":{"message":"model not found"}}'),
+                ),
+                "ollama pull translategemma:4b",
+            ),
+        ]:
+            with self.subTest(expected=expected):
+                client.open.side_effect = error
+                with self.assertRaises(RuntimeError) as raised:
+                    translate("Hello")
+                self.assertIn(expected, str(raised.exception))
+                if not expected.startswith("ollama pull"):
+                    self.assertNotIn("ollama pull", str(raised.exception))
+
+    @patch("libris.models.build_opener")
     def test_local_requests(self, opener):
         for model, port in (("gemma-4b", 11434), ("hy-mt3", 8080)):
             client = opener.return_value
@@ -308,6 +342,53 @@ class BookTests(unittest.TestCase):
             request = client.open.call_args.args[0]
             self.assertEqual(request.host, f"127.0.0.1:{port}")
             self.assertIn("Spanish", json.loads(request.data)["messages"][0]["content"])
+
+    def assert_no_gpu_memory(self, call, *args):
+        import torch
+
+        with self.assertRaises(RuntimeError) as raised:
+            call(*args)
+        # OutOfMemoryError is itself a RuntimeError, so check the message.
+        message = str(raised.exception)
+        self.assertTrue(
+            message.startswith("Not enough free GPU memory for nllb-600m"), message
+        )
+        for hint in ("CPU", "smaller model", "ollama stop MODEL"):
+            self.assertIn(hint, message)
+        self.assertNotIn("Tried to allocate", message)
+        self.assertIsInstance(raised.exception.__cause__, torch.cuda.OutOfMemoryError)
+
+    @unittest.skipUnless(HAS_MODELS, "Requires model support")
+    @patch("torch.cuda.is_available", return_value=True)
+    @patch("transformers.AutoTokenizer")
+    @patch("transformers.AutoModelForSeq2SeqLM")
+    def test_gpu_memory_on_load(self, loader, _tokenizer, _cuda):
+        import torch
+
+        job = Job(self.book, "en", "es", model="nllb-600m", device="cuda")
+        load = loader.from_pretrained
+        for name, step in (("weights", load), ("device", load.return_value.to)):
+            with self.subTest(step=name):
+                step.side_effect = torch.cuda.OutOfMemoryError("Tried to allocate")
+                self.assert_no_gpu_memory(models.transformer, job)
+                step.side_effect = None
+
+    @unittest.skipUnless(HAS_MODELS, "Requires model support")
+    @patch("torch.cuda.is_available", return_value=True)
+    @patch("transformers.AutoTokenizer")
+    @patch("transformers.AutoModelForSeq2SeqLM")
+    def test_gpu_memory_on_generate(self, loader, tokenizer, _cuda):
+        import torch
+        from transformers import BatchEncoding
+
+        tokens = BatchEncoding({"input_ids": torch.ones((1, 3), dtype=torch.long)})
+        tokenizer.from_pretrained.return_value.return_value.to.return_value = tokens
+        model = loader.from_pretrained.return_value.to.return_value.eval.return_value
+        model.generate.side_effect = torch.cuda.OutOfMemoryError("Tried to allocate")
+        translate = models.transformer(
+            Job(self.book, "en", "es", model="nllb-600m", device="cuda")
+        )
+        self.assert_no_gpu_memory(translate, "Hello")
 
     @patch("libris.models.transformer")
     def test_gui(self, load):

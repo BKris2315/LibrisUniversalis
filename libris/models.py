@@ -65,6 +65,12 @@ def transformer(job):
         size = job.model.split("-")[1].upper()
         repo = "facebook/nllb-200-" + ("distilled-" if size == "600M" else "") + size
     repo = job.weights or repo
+    no_memory = (
+        f"Not enough free GPU memory for {job.model}. Close other GPU apps, "
+        "set the device to CPU or choose a smaller model. Ollama keeps a model "
+        "loaded for a few minutes after use. Run 'ollama ps' to check and "
+        "'ollama stop MODEL' to free it."
+    )
     options = {} if opus else {"src_lang": LANGUAGES[job.source][1]}
     try:
         tokenizer = AutoTokenizer.from_pretrained(repo, **options)
@@ -76,6 +82,8 @@ def transformer(job):
             .to(device)
             .eval()
         )
+    except torch.cuda.OutOfMemoryError as error:
+        raise RuntimeError(no_memory) from error
     except OSError as error:
         raise RuntimeError(
             f"Cannot load {repo}. Check model files and connection. "
@@ -97,7 +105,12 @@ def transformer(job):
         tokens = tokenizer(sentence, return_tensors="pt").to(device)
         if tokens.input_ids.shape[1] > 480:
             raise TooLong
-        ids = model.generate(**tokens, **generate, num_beams=4, max_new_tokens=510)[0]
+        try:
+            ids = model.generate(
+                **tokens, **generate, num_beams=4, max_new_tokens=510
+            )[0]
+        except torch.cuda.OutOfMemoryError as error:
+            raise RuntimeError(no_memory) from error
         if len(ids) >= 511:
             raise TooLong
         return tokenizer.decode(ids, skip_special_tokens=True)
@@ -105,11 +118,16 @@ def transformer(job):
     return translate
 
 
+def ollama_tag(model):
+    return "translategemma:" + model.split("-")[1]
+
+
 def server(job):
     hy = job.model == "hy-mt3"
     source, target = (LANGUAGES[x][0] for x in (job.source, job.target))
     port = 8080 if hy else 11434
-    model = "hy-mt3" if hy else "translategemma:" + job.model.split("-")[1]
+    model = "hy-mt3" if hy else ollama_tag(job.model)
+    service = "llama-server" if hy else "Ollama"
     url = f"http://127.0.0.1:{port}/v1/chat/completions"
     client = build_opener(ProxyHandler({}))
 
@@ -135,18 +153,33 @@ def server(job):
             )
             with client.open(request, timeout=600) as response:
                 choice = json.load(response)["choices"][0]
+        except HTTPError as error:
+            detail = error.read(1000).decode(errors="replace").strip()
+            if not hy and error.code == 404 and "model" in detail.lower():
+                raise RuntimeError(
+                    f"Ollama is running, but {model} is unavailable. "
+                    f"Download it once in a terminal, then retry.\n\nollama pull {model}"
+                ) from error
+            raise RuntimeError(
+                f"{service} returned HTTP {error.code} for {model}. {detail or error.reason}"
+            ) from error
         except (URLError, TimeoutError) as error:
+            reason = getattr(error, "reason", error)
+            if isinstance(reason, TimeoutError):
+                raise RuntimeError(
+                    f"{service} timed out while translating with {model}. "
+                    "Check the server logs and available memory."
+                ) from error
             hint = (
-                "Start llama-server with Hy-MT3 on port 8080."
+                "Start llama-server with Hy-MT3 on port 8080. "
+                "Add -c 4096 -np 1 to limit its memory use."
                 if hy
-                else f"Start Ollama and run ollama pull {model}."
+                else "Start the Ollama app or run 'ollama serve' in a terminal and keep it open. "
+                "If Ollama is missing, install it from https://ollama.com/download."
             )
-            detail = (
-                error.read(500).decode(errors="replace")
-                if isinstance(error, HTTPError)
-                else str(error)
-            )
-            raise RuntimeError(f"{hint} {detail}") from error
+            raise RuntimeError(
+                f"Cannot connect to {service} at 127.0.0.1:{port}.\n{hint}\n{reason}"
+            ) from error
         if choice.get("finish_reason") == "length":
             raise TooLong
         return choice["message"]["content"]

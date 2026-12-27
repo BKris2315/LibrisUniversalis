@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from .books import CALIBRE_OUTPUTS, INPUTS, OUTPUTS
 from .core import Job, confirm_outputs, convert
-from .models import DEVICES, LANGUAGES, MODELS, external
+from .models import DEVICES, LANGUAGES, MODELS, external, ollama_tag
 from .theme import BookMark, stylesheet
 
 
@@ -317,11 +317,9 @@ class Window(QWidget):
         for widget in (self.weights, self.browse_weights, self.device):
             widget.setEnabled(not external(model))
         if model == "hy-mt3":
-            hint = "Start llama-server with Hy-MT3 on port 8080. The server controls the device."
+            hint = "Start llama-server with Hy-MT3 on port 8080. Add -c 4096 -np 1 to limit its memory use."
         elif external(model):
-            hint = (
-                "Start Ollama and run ollama pull translategemma:" + model.split("-")[1]
-            )
+            hint = f"Uses {ollama_tag(model)} through local Ollama on port 11434."
         elif model == "opus":
             hint = "First use downloads weights. Some language pairs need a different model."
         else:
