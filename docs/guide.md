@@ -4,6 +4,8 @@
 
 ## Install
 
+Upgrading from 0.1.0? Reinstall with the `gui` extra using the command below. Version 0.2.0 uses PySide6 Essentials for the desktop interface and introduces [new commercial use terms](licensing.md).
+
 Use 64-bit Python 3.11 in the repository directory. The first installation includes PyTorch and can take several gigabytes. For NVIDIA acceleration, install the appropriate [PyTorch build](https://pytorch.org/get-started/locally/) inside the virtual environment before installing the app.
 
 **Windows PowerShell**

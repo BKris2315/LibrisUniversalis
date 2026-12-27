@@ -1,9 +1,9 @@
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import (
+from PySide6.QtCore import QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
@@ -24,7 +24,7 @@ from .models import DEVICES, LANGUAGES, MODELS, external
 
 
 class Worker(QThread):
-    update = pyqtSignal(int, int, str)
+    update = Signal(int, int, str)
 
     def __init__(self, job):
         super().__init__()

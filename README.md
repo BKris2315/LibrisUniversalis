@@ -7,6 +7,8 @@ Translate a book locally and get two editions in one run. The first contains onl
 
 Try the [sample input](examples/story.txt) or download and open the [Spanish](examples/story.es.html) and [bilingual](examples/story.en-es.bilingual.html) HTML files in a browser. These examples were generated on CPU with OPUS-MT.
 
+**Commercial use requires prior written consent from [BKris2315](https://github.com/BKris2315), the original repository creator.** See [how to request permission](docs/licensing.md#request-commercial-permission).
+
 ## Quick start
 
 Use Python 3.11 in a virtual environment on Windows or Linux. See the [installation guide](docs/guide.md#install) for platform-specific commands and optional converters.
@@ -62,4 +64,4 @@ Install the GUI extra and run `python -m unittest discover -v` from the reposito
 
 ## License
 
-Copyright © 2026 Libris Universalis contributors. The original software and documentation are licensed under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`). You may use, modify and redistribute them, including commercially, under those terms. The software comes without warranty. Books, model weights and third-party components have their own terms.
+Starting with version 0.2.0, the [Libris Universalis Noncommercial License](LICENSE) permits noncommercial use, modification and sharing under its terms. Commercial use, including paid translations and internal business use, requires the original creator’s prior written consent. This is a source-available license. Earlier versions retain their original terms. Books, model weights and dependencies have separate licenses.

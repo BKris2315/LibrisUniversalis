@@ -4,18 +4,31 @@
 
 ## Using and sharing Libris Universalis
 
-The original code and documentation are available under the **GNU General Public License version 3 only** (SPDX identifier `GPL-3.0-only`). The [complete license](../LICENSE) governs redistribution. The following is a practical summary.
+From version 0.2.0, the [Libris Universalis Noncommercial License](../LICENSE) permits free noncommercial use, study, modification and redistribution. Preserve the copyright notices and license, mark changes and dates, and keep the covered portions under the same terms when sharing. The full license governs.
 
-- You can run the app for any purpose, including paid work. You can study and change it privately without publishing your changes.
-- When sharing copies, preserve the applicable license, copyright and warranty notices. Include the GPL text.
-- When distributing a modified version, identify your changes and their dates and license the covered work as a whole under GPLv3.
-- When distributing binaries, make the corresponding source available to recipients using an option permitted by section 6. Include the scripts needed to build and install the covered work.
+| Activity | Creator’s commercial consent |
+| --- | --- |
+| Translating a public-domain novel for personal language practice | No |
+| Sharing a free, noncommercial fork under the license | No |
+| Translating a book for a paying client or for commercial publication | Required |
+| Using the app internally to support commercial operations | Required |
+| Selling a fork or running an ad-supported translation service | Required |
 
-The license fits the open-source licensing option for [PyQt6](https://www.riverbankcomputing.com/software/pyqt/intro). Third-party libraries, bundled tools and model weights retain their own licenses. Review their terms before packaging or redistributing them.
+## Request commercial permission
+
+Contact [BKris2315](https://github.com/BKris2315), the original creator of [Libris Universalis](https://github.com/BKris2315/LibrisUniversalis), through a contact method listed on the profile or a repository issue if available. Keep confidential details out of public issues.
+
+Include your name or organization, the version or fork you plan to use, the commercial activity and whether you will distribute the software or offer a service. Ask for written approval identifying who may use it and for what purpose. Wait for explicit approval before starting and keep a copy. Silence or approval from a fork maintainer does not grant permission.
+
+## Earlier versions and dependencies
+
+Version 0.1.0 was released under [GPLv3](https://github.com/BKris2315/LibrisUniversalis/blob/be725c2/LICENSE). The new license does not revoke rights already granted under that version. The commercial restriction makes the current license source-available rather than [OSI open source](https://opensource.org/osd).
+
+The GUI now loads [PySide6 Essentials](https://pypi.org/project/PySide6-Essentials/) separately under its LGPLv3 option. Third-party components remain under their own licenses. Review [Qt’s LGPL distribution requirements](https://www.qt.io/development/open-source-lgpl-obligations) before packaging Qt with the app, including notices, library source availability and the ability to replace the libraries.
 
 ## Translating a book
 
-The GPL covers the app. Running it does not automatically put your translation under the GPL. See [section 2 of GPLv3](https://www.gnu.org/licenses/gpl-3.0.html#section2) for the rule on output.
+The app license does not automatically apply to translated text. Commercial use of the app to create that text still requires consent.
 
 Before sharing a bilingual edition, check your rights to reproduce the original text as well as to translate it. Good starting points include your own writing, works in the public domain where you will use them, and material with explicit permission for translation and redistribution. Check the specific edition, including any modern translation or annotations.
 
@@ -23,4 +36,4 @@ Copyright exceptions depend on jurisdiction and circumstances. In the United Sta
 
 ## Choosing weights
 
-Check the model card and terms for the exact checkpoint. For example, [NLLB-200 distilled 600M](https://huggingface.co/facebook/nllb-200-distilled-600M) uses a noncommercial license. The app's GPL terms do not override model restrictions. See the [model guide](models.md) for links to other providers.
+Check the model card and terms for the exact checkpoint. For example, [NLLB-200 distilled 600M](https://huggingface.co/facebook/nllb-200-distilled-600M) uses a noncommercial license. The creator’s permission cannot waive model restrictions. See the [model guide](models.md) for links to other providers.
