@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import books, models
+from . import books, editions, models
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,10 @@ def convert(job, progress=lambda done, total, msg: None, cancelled=lambda: False
         raise ValueError("Choose two different languages.")
     if models.external(job.model) and (job.weights or job.device != "auto"):
         raise ValueError("Set device and weights in the local server for this model.")
+    if job.fmt not in books.OUTPUTS:
+        raise ValueError(f"Unknown output format: {job.fmt}")
+    if job.fmt in books.CALIBRE_OUTPUTS:
+        books.converter("ebook-convert")
     path = job.path.resolve(strict=True)
     folder = job.output or path.parent
     folder.mkdir(parents=True, exist_ok=True)
@@ -36,13 +40,15 @@ def convert(job, progress=lambda done, total, msg: None, cancelled=lambda: False
         if dest.exists() and (dest.samefile(path) or not job.overwrite):
             raise FileExistsError(f"File already exists: {dest}")
     progress(0, 0, "Reading book…")
-    lines = list(books.sentences(path, job.source))
+    paragraphs = list(books.read_book(path, job.source))
+    metadata = books.metadata(path)
+    lines = [sentence for p in paragraphs for sentence in p.sentences]
     if not lines:
         raise ValueError("No readable text. Scanned pages need OCR first.")
     progress(0, len(lines), "Preparing translation…")
     cache = folder / ".libris.sqlite" if job.resume else ":memory:"
     db = sqlite3.connect(cache)
-    pairs = []
+    translations = {}
     try:
         db.execute(
             "CREATE TABLE IF NOT EXISTS translations (profile TEXT, original TEXT, result TEXT, PRIMARY KEY(profile,original))"
@@ -56,7 +62,7 @@ def convert(job, progress=lambda done, total, msg: None, cancelled=lambda: False
             )
         )
         translate = None
-        for line in lines:
+        for index, line in enumerate(lines, 1):
             if cancelled():
                 raise InterruptedError("Translation cancelled.")
             key = (profile, line)
@@ -78,8 +84,8 @@ def convert(job, progress=lambda done, total, msg: None, cancelled=lambda: False
                         "INSERT OR REPLACE INTO translations VALUES (?,?,?)",
                         (*key, result),
                     )
-            pairs.append((line, result))
-            progress(len(pairs), len(lines), f"{line}\n{result}")
+            translations[line] = result
+            progress(index, len(lines), f"{line}\n{result}")
     finally:
         db.close()
     if cancelled():
@@ -87,13 +93,14 @@ def convert(job, progress=lambda done, total, msg: None, cancelled=lambda: False
     progress(len(lines), len(lines), "Writing editions…")
     with TemporaryDirectory(dir=folder) as temp:
         for i, dest in enumerate(targets):
-            books.render(
+            editions.render(
                 Path(temp) / dest.name,
-                pairs,
+                paragraphs,
+                translations,
                 job.source,
                 job.target,
                 bool(i),
-                dest.stem,
+                metadata,
             )
         for dest in targets:
             (Path(temp) / dest.name).replace(dest)

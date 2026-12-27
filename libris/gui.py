@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .books import INPUTS, OUTPUTS
+from .books import CALIBRE_OUTPUTS, INPUTS, OUTPUTS
 from .core import Job, convert
 from .models import DEVICES, LANGUAGES, MODELS, external
 
@@ -123,8 +123,7 @@ class Window(QWidget):
         swap.setToolTip("Swap languages")
         swap.clicked.connect(self.swap)
         grid.addWidget(swap, 2, 2)
-        grid.addWidget(self.target, 2, 3)
-        grid.addWidget(self.fmt, 2, 4)
+        grid.addWidget(self.target, 2, 3, 1, 2)
         grid.addWidget(QLabel("Model"), 3, 0)
         grid.addWidget(self.model, 3, 1, 1, 3)
         grid.addWidget(self.device, 3, 4)
@@ -134,12 +133,19 @@ class Window(QWidget):
         self.hint = QLabel()
         self.hint.setWordWrap(True)
         grid.addWidget(self.hint, 5, 1, 1, 4)
+        grid.addWidget(QLabel("Format"), 6, 0)
+        grid.addWidget(self.fmt, 6, 1)
+        self.format_hint = QLabel()
+        self.format_hint.setWordWrap(True)
+        grid.addWidget(self.format_hint, 6, 2, 1, 3)
+        self.fmt.currentIndexChanged.connect(self.format_changed)
+        self.format_changed()
         self.model.currentIndexChanged.connect(self.model_changed)
         self.model_changed()
         self.resume = QCheckBox("Save plaintext pairs for resuming")
         self.overwrite = QCheckBox("Replace existing editions")
-        grid.addWidget(self.resume, 6, 0, 1, 3)
-        grid.addWidget(self.overwrite, 6, 3, 1, 2)
+        grid.addWidget(self.resume, 7, 0, 1, 3)
+        grid.addWidget(self.overwrite, 7, 3, 1, 2)
         self.status = QLabel("Ready")
         root.addWidget(self.status)
         self.bar = QProgressBar()
@@ -170,6 +176,16 @@ class Window(QWidget):
         a, b = self.source.currentIndex(), self.target.currentIndex()
         self.source.setCurrentIndex(b)
         self.target.setCurrentIndex(a)
+
+    def format_changed(self):
+        fmt = self.fmt.currentData()
+        if fmt in CALIBRE_OUTPUTS:
+            hint = "Both editions use Calibre (ebook-convert)."
+        elif fmt == "txt":
+            hint = "Blank lines separate paragraphs in both editions."
+        else:
+            hint = "Both editions use justified text and paragraph spacing."
+        self.format_hint.setText(hint)
 
     def model_changed(self):
         model = self.model.currentData()

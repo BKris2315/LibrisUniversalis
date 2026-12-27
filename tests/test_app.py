@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import unittest
 from io import BytesIO
 from pathlib import Path
@@ -8,6 +9,8 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from bs4 import BeautifulSoup
 
 from libris import books, models
 from libris.core import Job, convert
@@ -27,15 +30,21 @@ class BookTests(unittest.TestCase):
             "Welcome!": "¡Bienvenido!",
         }.__getitem__
         for fmt in books.OUTPUTS:
+            if fmt in books.CALIBRE_OUTPUTS:
+                continue
             with self.subTest(fmt=fmt):
                 single, dual = convert(Job(self.book, "en", "es", fmt=fmt))
 
                 def read(path):
                     if path.suffix == ".html":
-                        return books.BeautifulSoup(
-                            path.read_text(encoding="utf-8"), "html.parser"
-                        ).get_text(" ")
-                    return " ".join(filter(None, books.paragraphs(path)))
+                        return " ".join(
+                            BeautifulSoup(
+                                path.read_text(encoding="utf-8"), "html.parser"
+                            )
+                            .body.get_text(" ")
+                            .split()
+                        )
+                    return " ".join(" ".join(books.paragraphs(path)).split())
 
                 self.assertNotIn("Good morning", read(single))
                 self.assertIn("Buenos días. ¡Bienvenido! Buenos días.", read(single))
@@ -57,6 +66,137 @@ class BookTests(unittest.TestCase):
                     self.assertIn("Welcome!", list(books.paragraphs(alias)))
 
     @patch("libris.models.transformer")
+    def test_paragraph_layout(self, loader):
+        from docx import Document
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+        loader.return_value = str.upper
+        self.book.write_text(
+            "Good morning.\nWelcome!\n\nGood morning.", encoding="utf-8"
+        )
+        single, dual = convert(Job(self.book, "en", "es", fmt="html"))
+        html = BeautifulSoup(single.read_text(encoding="utf-8"), "html.parser")
+        self.assertEqual(
+            [p.text for p in html.select("p")],
+            ["GOOD MORNING. WELCOME!", "GOOD MORNING."],
+        )
+        self.assertIn("text-align: justify", html.style.string)
+        html = BeautifulSoup(dual.read_text(encoding="utf-8"), "html.parser")
+        self.assertEqual(
+            [len(p.select(".pair")) for p in html.select(".paragraph")], [2, 1]
+        )
+        self.assertEqual(
+            [p.text for p in html.select(".paragraph")[0].select("p")],
+            ["Good morning.", "GOOD MORNING.", "Welcome!", "WELCOME!"],
+        )
+
+        _, dual = convert(Job(self.book, "en", "es", fmt="txt"))
+        self.assertEqual(
+            dual.read_text(encoding="utf-8"),
+            "Good morning.\nGOOD MORNING.\nWelcome!\nWELCOME!\n\nGood morning.\nGOOD MORNING.\n",
+        )
+        single, dual = convert(Job(self.book, "en", "es", fmt="docx"))
+        self.assertEqual(len(Document(single).paragraphs), 2)
+        ps = Document(dual).paragraphs
+        self.assertEqual(ps[0].alignment, WD_ALIGN_PARAGRAPH.JUSTIFY)
+        self.assertTrue(ps[0].paragraph_format.keep_with_next)
+        self.assertIsNotNone(ps[1].paragraph_format.space_after)
+        self.assertIsNone(ps[3].paragraph_format.space_after)
+
+    def test_dialogue_keeps_quotes_and_paragraph(self):
+        speech = "“Keep the letter. I will visit Mr. Smith tomorrow. Will you wait?”"
+        self.book.write_text(speech, encoding="utf-8")
+        blocks = list(books.read_book(self.book, "en"))
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(len(blocks[0].sentences), 3)
+        self.assertEqual(" ".join(blocks[0].sentences), speech)
+
+    @patch("libris.models.transformer")
+    def test_chapter_headings(self, loader):
+        from docx import Document
+
+        document = Document()
+        document.add_heading("Part one", level=1)
+        document.add_paragraph("One. Two.")
+        document.add_heading("A & B", level=2)
+        document.add_paragraph("Three.")
+        source = self.book.with_suffix(".docx")
+        document.save(source)
+        loader.return_value = str.upper
+        single, dual = convert(Job(source, "en", "es", fmt="html"))
+        self.assertEqual(
+            BeautifulSoup(single.read_text(), "html.parser").h2.text, "A & B"
+        )
+        page = BeautifulSoup(dual.read_text(), "html.parser")
+        self.assertEqual(page.h1.get_text(" "), "Part one PART ONE")
+        self.assertEqual(len(page.select(".paragraph")), 2)
+        self.assertEqual(len(page.select(".pair")), 3)
+
+    @patch("libris.models.transformer")
+    def test_epub_book_structure(self, loader):
+        source = self.book.with_suffix(".epub")
+        books.run(
+            [
+                books.converter("pandoc"),
+                "-f",
+                "html",
+                "-o",
+                source,
+                "-M",
+                "title=Night train",
+                "-M",
+                "author=A. Writer",
+            ],
+            b"<h1>Departure</h1><p>Hello. Goodbye.</p><h1>Arrival</h1><p>Home.</p>",
+        )
+        loader.return_value = str.upper
+        single, dual = convert(Job(source, "en", "es"))
+        for path in (single, dual):
+            self.assertEqual(
+                books.metadata(path), books.Metadata("Night train", "A. Writer")
+            )
+            with ZipFile(path) as archive:
+                chapters = [
+                    BeautifulSoup(archive.read(p).decode(), "html.parser")
+                    for p in archive.namelist()
+                    if "/ch" in p and p.endswith(".xhtml")
+                ]
+                self.assertEqual(len(chapters), 2)
+                self.assertIn("DEPARTURE", chapters[0].h1.text)
+                self.assertIn("ARRIVAL", chapters[1].h1.text)
+                if path == dual:
+                    self.assertEqual(len(chapters[0].select(".paragraph .pair")), 2)
+                else:
+                    self.assertEqual(chapters[0].p.text, "HELLO. GOODBYE.")
+
+    @patch("libris.books.shutil.which", return_value=None)
+    @patch("libris.models.transformer")
+    def test_missing_converter_before_translation(self, loader, _which):
+        for fmt in ("pdf", "azw3", "mobi"):
+            with self.assertRaisesRegex(RuntimeError, "Calibre"):
+                convert(Job(self.book, "en", "es", fmt=fmt))
+        loader.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("ebook-convert"), "Requires Calibre")
+    @patch("libris.models.transformer")
+    def test_calibre_exports(self, loader):
+        loader.return_value = {
+            "Good morning.": "Buenos días.",
+            "Welcome!": "¡Bienvenido!",
+        }.__getitem__
+        for fmt in books.CALIBRE_OUTPUTS:
+            with self.subTest(fmt=fmt):
+                single, dual = convert(Job(self.book, "en", "es", fmt=fmt))
+                for path, bilingual in ((single, False), (dual, True)):
+                    content = " ".join(" ".join(books.paragraphs(path)).split())
+                    self.assertIn("Buenos días.", content)
+                    self.assertEqual("Good morning." in content, bilingual)
+                    if bilingual:
+                        self.assertIn(
+                            "Good morning. Buenos días. Welcome! ¡Bienvenido!", content
+                        )
+
+    @patch("libris.models.transformer")
     def test_resume_and_existing_files(self, load):
         job = Job(self.book, "en", "es", fmt="txt", resume=True)
         load.return_value.side_effect = ["Hola.", InterruptedError()]
@@ -66,7 +206,7 @@ class BookTests(unittest.TestCase):
         load.return_value.side_effect = ["Bienvenido."]
         single, _ = convert(job)
         self.assertEqual(
-            single.read_text(encoding="utf-8"), "Hola.\n\nBienvenido.\n\nHola.\n"
+            single.read_text(encoding="utf-8"), "Hola. Bienvenido.\n\nHola.\n"
         )
         with self.assertRaises(FileExistsError):
             convert(job)
@@ -104,6 +244,10 @@ class BookTests(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         window = Window()
         window.path.setText(str(self.book))
+        for fmt in ("pdf", "mobi", "azw3"):
+            window.fmt.setCurrentIndex(window.fmt.findData(fmt))
+            self.assertEqual(window.fmt.currentData(), fmt)
+            self.assertIn("Calibre", window.format_hint.text())
         window.fmt.setCurrentIndex(window.fmt.findData("txt"))
         load.return_value = lambda line: "Hola."
         window.start.click()

@@ -1,6 +1,6 @@
 # Libris Universalis
 
-Translate a book locally and get two editions in one run. The first contains only the translation. The second keeps each source sentence directly above its translation, even when either sentence wraps.
+Translate a book locally and get two editions in one run. The first contains only the translation. The bilingual edition keeps each source sentence directly above its translation. Both editions preserve paragraph breaks and chapter headings when the source provides them.
 
 > *Where is the library?*<br>
 > ¿Dónde está la biblioteca?
@@ -26,9 +26,11 @@ Open `editions/story.es.epub` for Spanish alone or `editions/story.en-es.bilingu
 
 | Input | Output |
 | --- | --- |
-| TXT, DOC, DOCX, RTF, EPUB, MOBI, AZW3, text PDF | EPUB, HTML, TXT, DOCX, RTF |
+| TXT, DOC, DOCX, RTF, EPUB, MOBI, AZW3, text PDF | EPUB, HTML, TXT, DOCX, RTF, **PDF, MOBI, AZW3** |
 
-Legacy DOC requires LibreOffice. MOBI and AZW3 require Calibre and DRM-free files. The app extracts text and reflows it. Scanned pages need OCR first.
+For **PDF, MOBI and AZW3 output**, install [Calibre](https://calibre-ebook.com/) and make sure `ebook-convert` is on PATH. The same tool reads DRM-free Kindle books. Legacy DOC input requires LibreOffice. Scanned pages need OCR first.
+
+Choose **Format** in the desktop app or use `--format pdf`, `--format mobi` or `--format azw3` in the terminal. [See the layout guide](docs/guide.md#reading-layout) for paragraph rules, justified text and tips on exporting several formats from one translation.
 
 ## Languages
 
@@ -58,7 +60,7 @@ For example, `--source hu --target en` reads Hungarian and writes English. Rever
 
 ## Development
 
-Install the GUI extra and run `python -m unittest discover -v` from the repository root. Tests use substitute model responses and require no downloaded weights.
+Install the GUI extra and run `python -m unittest discover -v` from the repository root. Tests use substitute model responses and require no downloaded weights. The Calibre integration test runs when `ebook-convert` is installed.
 
 ## License
 

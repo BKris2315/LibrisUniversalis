@@ -1,17 +1,20 @@
-"""Read prose and render editions from the same ordered translation pairs."""
+"""Extract ordered paragraphs and heading levels from book files."""
 
 import re
 import shutil
 import subprocess
-from html import escape
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 import pysbd
 from bs4 import BeautifulSoup
 
 INPUTS = ["txt", "doc", "docx", "docs", "rtf", "epub", "mobi", "azw3", "pdf"]
-OUTPUTS = ["epub", "html", "txt", "docx", "rtf"]
+CALIBRE_OUTPUTS = ("pdf", "mobi", "azw3")
+OUTPUTS = ["epub", "html", "txt", "docx", "rtf", *CALIBRE_OUTPUTS]
 
 
 def converter(name):
@@ -28,23 +31,61 @@ def converter(name):
 def run(args, data=None):
     process = subprocess.run(args, input=data, capture_output=True, check=False)
     if process.returncode:
-        raise RuntimeError(process.stderr.decode(errors="replace")[-1500:])
+        raise RuntimeError(
+            (process.stderr or process.stdout).decode(errors="replace")[-1500:]
+            or f"{args[0]} failed with exit code {process.returncode}"
+        )
     return process.stdout
 
 
-def paragraphs(path):
+HEADINGS = {f"h{level}": level for level in range(1, 7)}
+
+
+@dataclass(frozen=True)
+class Metadata:
+    title: str
+    author: str = ""
+
+
+def metadata(path):
+    if path.suffix.lower() == ".epub":
+        with ZipFile(path) as archive:
+            for name in archive.namelist():
+                if not name.lower().endswith(".opf"):
+                    continue
+                try:
+                    package = ElementTree.fromstring(archive.read(name))
+                except ElementTree.ParseError:
+                    continue
+                title = package.findtext(".//{*}metadata/{*}title")
+                author = package.findtext(".//{*}metadata/{*}creator")
+                if title or author:
+                    return Metadata(title or path.stem, author or "")
+    return Metadata(path.stem)
+
+
+def _blocks(path):
     fmt = path.suffix.lower()[1:]
     if fmt not in INPUTS:
         raise ValueError(f"Unsupported input. Choose from {', '.join(INPUTS)}")
     if fmt == "txt":
-        yield from path.read_text(encoding="utf-8-sig").splitlines()
+        text = path.read_text(encoding="utf-8-sig").strip()
+        # A blank line separates paragraphs in hard-wrapped plain text.
+        chunks = re.split(r"\n[ \t]*\n+", text)
+        for part in chunks if len(chunks) > 1 else text.splitlines():
+            yield part, 0
         return
     if fmt == "pdf":
         from pypdf import PdfReader
 
         with path.open("rb") as stream:
             for page in PdfReader(stream).pages:
-                yield from re.split(r"\n\s*\n", page.extract_text() or "")
+                # Infer paragraph gaps from the vertical positions of text runs.
+                text = page.extract_text(
+                    extraction_mode="layout", layout_mode_strip_rotated=False
+                )
+                for part in re.split(r"\n\s*\n", text or page.extract_text() or ""):
+                    yield part, 0
         return
     with TemporaryDirectory() as folder:
         if fmt in ("azw3", "mobi"):
@@ -85,74 +126,59 @@ def paragraphs(path):
         soup = BeautifulSoup(html.decode(), "html.parser")
         for br in soup.find_all("br"):
             br.replace_with(" ")
-        for tag in soup.find_all(
-            [
-                "p",
-                "h1",
-                "h2",
-                "h3",
-                "h4",
-                "h5",
-                "h6",
-                "li",
-                "td",
-                "th",
-                "pre",
-                "dt",
-                "dd",
-                "figcaption",
-            ]
+        elements = ["p", *HEADINGS, "li", "td", "th", "pre", "dt", "dd", "figcaption"]
+        for tag in soup.find_all(elements):
+            if not tag.find(["p", *HEADINGS, "pre", "li"]):
+                yield tag.get_text(), HEADINGS.get(tag.name, 0)
+
+
+@dataclass(frozen=True)
+class Paragraph:
+    sentences: tuple[str, ...]
+    heading: int = 0
+
+
+def paragraphs(path):
+    for text, _ in _blocks(path):
+        yield text
+
+
+def _sentences(text, splitter):
+    for part in splitter.segment(text):
+        sentence = part.strip()
+        if not sentence:
+            continue
+        # A quotation may contain a full speech. pySBD protects the entire
+        # quoted span, so segment its contents and restore the outer marks.
+        if len(sentence) > 2 and sentence[0] + sentence[-1] in (
+            "“”",
+            "«»",
+            '""',
+            "‘’",
+            "「」",
+            "『』",
+            "„“",
         ):
-            if not tag.find(["p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "li"]):
-                yield tag.get_text()
+            inner = [s.strip() for s in splitter.segment(sentence[1:-1]) if s.strip()]
+            if len(inner) > 1:
+                inner[0] = sentence[0] + inner[0]
+                inner[-1] += sentence[-1]
+                yield from inner
+                continue
+        yield sentence
+
+
+def read_book(path, source):
+    lang = source if source in pysbd.languages.LANGUAGE_CODES else "en"
+    splitter = pysbd.Segmenter(language=lang, clean=False)
+    for text, heading in _blocks(path):
+        line = " ".join(text.split())
+        if line:
+            sentences = (line,) if heading else tuple(_sentences(line, splitter))
+            if sentences:
+                yield Paragraph(sentences, heading)
 
 
 def sentences(path, source):
-    lang = source if source in pysbd.languages.LANGUAGE_CODES else "en"
-    splitter = pysbd.Segmenter(language=lang, clean=False)
-    for paragraph in paragraphs(path):
-        line = " ".join(paragraph.split())
-        if line:
-            yield from (s.strip() for s in splitter.segment(line) if s.strip())
-
-
-CSS = """
-body {max-width: 39em; margin: 3em auto; padding: 0 1em; color: #233339;
-      font: 1.18em/1.55 Georgia, serif}
-.pair {margin-bottom: 1.25em; break-inside: avoid; page-break-inside: avoid}
-p {margin: 0 0 .25em}
-.original {color: #476075; font-size: .92em; font-style: italic}
-"""
-
-
-def render(path, pairs, source, target, bilingual, title):
-    fmt = path.suffix[1:]
-    if fmt == "txt":
-        rows = (f"{a}\n{b}" if bilingual else b for a, b in pairs)
-        path.write_text("\n\n".join(rows) + "\n", encoding="utf-8")
-        return
-    body = []
-    for original, translation in pairs:
-        body.append('<div class="pair">')
-        if bilingual:
-            body.append(
-                f'<p dir="auto"><span class="original" lang="{source}"><em>{escape(original)}</em></span></p>'
-            )
-        body.append(
-            f'<p dir="auto"><span lang="{target}">{escape(translation)}</span></p></div>'
-        )
-    html = "".join(body)
-    if fmt == "html":
-        path.write_text(
-            f'<!doctype html><html lang="{target}"><meta charset="utf-8">'
-            f'<meta name="viewport" content="width=device-width, initial-scale=1">'
-            f"<title>{escape(title)}</title><style>{CSS}</style><body>{html}</body></html>",
-            encoding="utf-8",
-        )
-    else:
-        args = [converter("pandoc"), "-f", "html", "-o", path, "-M", f"lang={target}"]
-        if fmt == "epub":
-            css = path.with_suffix(".css")
-            css.write_text(CSS, encoding="utf-8")
-            args.extend(["--css", css, "-M", f"title={title}"])
-        run(args, html.encode())
+    for paragraph in read_book(path, source):
+        yield from paragraph.sentences
