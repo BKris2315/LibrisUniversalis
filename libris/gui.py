@@ -1,18 +1,23 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QThread, QUrl, Signal
+from PySide6.QtCore import QSettings, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QFileDialog,
+    QFrame,
     QGridLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -21,6 +26,7 @@ from PySide6.QtWidgets import (
 from .books import CALIBRE_OUTPUTS, INPUTS, OUTPUTS
 from .core import Job, convert
 from .models import DEVICES, LANGUAGES, MODELS, external
+from .theme import BookMark, stylesheet
 
 
 class Worker(QThread):
@@ -49,43 +55,85 @@ def menu(items, default=None):
     return combo
 
 
+def label(text, style="label"):
+    widget = QLabel(text)
+    widget.setObjectName(style)
+    return widget
+
+
+def panel(parent, number, title):
+    box = QFrame()
+    box.setObjectName("panel")
+    layout = QVBoxLayout(box)
+    layout.setContentsMargins(17, 12, 17, 14)
+    layout.setSpacing(9)
+    heading = QHBoxLayout()
+    heading.addWidget(label(number, "number"))
+    heading.addWidget(label(title, "caption"))
+    heading.addStretch()
+    layout.addLayout(heading)
+    parent.addWidget(box)
+    return layout
+
+
 class Window(QWidget):
-    def __init__(self):
+    def __init__(self, settings=None):
         super().__init__()
-        self.setWindowTitle("Libris Universalis")
-        self.resize(760, 680)
-        self.setStyleSheet("""
-        QWidget {background:#f7f6f0;color:#203e39;font: 14px 'Segoe UI', sans-serif}
-        QLabel#title {font: bold 30px Georgia, serif}
-        QLineEdit,QComboBox,QTextEdit {background:white;border:1px solid #c8d3cd;border-radius:5px;padding:8px}
-        QPushButton {border:none;background:#dce9e2;padding:10px 16px;border-radius:6px}
-        QPushButton#primary {background:#116052;color:white;font-weight:bold}
-        QPushButton:hover {background:#bdd9ce}
-        QWidget:disabled {color:#83908b}
-        QProgressBar {border:0;background:#e2e8e3;border-radius:4px;max-height:8px}
-        QProgressBar::chunk {background:#218374;border-radius:4px}
-        """)
-        root = QVBoxLayout(self)
-        root.setContentsMargins(30, 25, 30, 25)
-        root.setSpacing(12)
-        title = QLabel("Libris Universalis")
-        title.setObjectName("title")
-        root.addWidget(title)
-        root.addWidget(
-            QLabel(
-                "Create a translation and a bilingual edition with the original above each translation."
-            )
+        self.settings = (
+            settings
+            if settings is not None
+            else QSettings("LibrisUniversalis", "Desktop")
         )
+        self.setObjectName("window")
+        self.setWindowTitle("Libris Universalis")
+        outer = QVBoxLayout(self)
+        outer.setSpacing(0)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        outer.addWidget(scroll)
+        surface = QWidget()
+        surface.setObjectName("surface")
+        scroll.setWidget(surface)
+        root = QVBoxLayout(surface)
+        root.setContentsMargins(22, 16, 22, 18)
+        root.setSpacing(12)
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        self.emblem = BookMark()
+        top.addWidget(self.emblem)
+        heading = QVBoxLayout()
+        heading.setSpacing(2)
+        heading.addWidget(label("LIBRIS UNIVERSALIS", "title"))
+        heading.addWidget(label("LOCAL BOOK TRANSLATOR", "caption"))
+        top.addLayout(heading)
+        top.addStretch()
+        self.modes = QButtonGroup(self)
+        for key in ("Light", "Dark"):
+            button = QPushButton(key.upper())
+            button.setObjectName("mode")
+            button.setCheckable(True)
+            self.modes.addButton(button)
+            top.addWidget(button)
+        root.addLayout(top)
         self.form = QWidget()
-        grid = QGridLayout(self.form)
-        grid.setContentsMargins(0, 8, 0, 8)
-        grid.setSpacing(10)
+        form = QVBoxLayout(self.form)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(12)
         root.addWidget(self.form)
 
-        def field(row, label, hint, file=False):
+        files = panel(form, "01", "BOOK FILES")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(8)
+        files.addLayout(grid)
+
+        def field(layout, row, title, hint, file=False):
             entry = QLineEdit()
+            entry.setAccessibleName(title)
             entry.setPlaceholderText(hint)
-            button = QPushButton("Browse…")
+            button = QPushButton("BROWSE")
+            button.setAccessibleName(f"Browse {title.lower()}")
 
             def browse():
                 if file:
@@ -94,83 +142,158 @@ class Window(QWidget):
                         + " ".join("*." + fmt for fmt in INPUTS)
                         + ");;All files (*)"
                     )
-                    selected = QFileDialog.getOpenFileName(self, label, "", filters)[0]
+                    selected = QFileDialog.getOpenFileName(self, title, "", filters)[0]
                 else:
-                    selected = QFileDialog.getExistingDirectory(self, label)
+                    selected = QFileDialog.getExistingDirectory(self, title)
                 if selected:
                     entry.setText(selected)
 
             button.clicked.connect(browse)
-            grid.addWidget(QLabel(label), row, 0)
-            grid.addWidget(entry, row, 1, 1, 3)
-            grid.addWidget(button, row, 4)
+            layout.addWidget(label(title), row, 0)
+            layout.addWidget(entry, row, 1)
+            layout.addWidget(button, row, 2)
+            layout.setColumnStretch(1, 1)
             return entry, button
 
-        self.path, _ = field(0, "Book", "Select a book", True)
-        self.folder, _ = field(1, "Save in", "Same folder as the book")
+        self.path, _ = field(grid, 0, "SOURCE", "Choose a book to translate", True)
+        self.folder, _ = field(grid, 1, "SAVE IN", "Same folder as the book")
+        controls = QHBoxLayout()
+        controls.setSpacing(12)
+        form.addLayout(controls)
+        options = panel(controls, "02", "TRANSLATION")
+        controls.setStretch(0, 3)
         langs = {
             code: name
             for code, (name, _) in sorted(LANGUAGES.items(), key=lambda x: x[1])
         }
         self.source = menu(langs, "en")
         self.target = menu(langs, "es")
-        self.fmt = menu({x: x.upper() for x in OUTPUTS})
+        self.source.setAccessibleName("Source language")
+        self.target.setAccessibleName("Translation language")
+        switch = QPushButton("⇄")
+        switch.setObjectName("swap")
+        switch.setToolTip("Swap languages")
+        switch.setAccessibleName("Swap languages")
+        switch.clicked.connect(self.swap)
+        languages = QHBoxLayout()
+        languages.addWidget(self.source, 1)
+        languages.addWidget(switch)
+        languages.addWidget(self.target, 1)
+        options.addLayout(languages)
+        engine = QHBoxLayout()
         self.model = menu(MODELS)
-        self.device = menu({x: x.upper() for x in DEVICES})
-        grid.addWidget(QLabel("Languages"), 2, 0)
-        grid.addWidget(self.source, 2, 1)
-        swap = QPushButton("⇄")
-        swap.setToolTip("Swap languages")
-        swap.clicked.connect(self.swap)
-        grid.addWidget(swap, 2, 2)
-        grid.addWidget(self.target, 2, 3, 1, 2)
-        grid.addWidget(QLabel("Model"), 3, 0)
-        grid.addWidget(self.model, 3, 1, 1, 3)
-        grid.addWidget(self.device, 3, 4)
-        self.weights, self.browse_weights = field(
-            4, "Weights", "Optional local model folder"
+        self.model.setAccessibleName("Model")
+        self.model.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        self.hint = QLabel()
+        self.model.setMinimumContentsLength(20)
+        self.device = menu({x: x.upper() for x in DEVICES})
+        self.device.setAccessibleName("Device")
+        engine.addWidget(self.model, 1)
+        engine.addWidget(self.device)
+        options.addLayout(engine)
+        local = QGridLayout()
+        self.weights, self.browse_weights = field(
+            local, 0, "WEIGHTS", "Optional local model folder"
+        )
+        options.addLayout(local)
+        self.hint = label("", "hint")
         self.hint.setWordWrap(True)
-        grid.addWidget(self.hint, 5, 1, 1, 4)
-        grid.addWidget(QLabel("Format"), 6, 0)
-        grid.addWidget(self.fmt, 6, 1)
-        self.format_hint = QLabel()
-        self.format_hint.setWordWrap(True)
-        grid.addWidget(self.format_hint, 6, 2, 1, 3)
-        self.fmt.currentIndexChanged.connect(self.format_changed)
-        self.format_changed()
+        options.addWidget(self.hint)
         self.model.currentIndexChanged.connect(self.model_changed)
         self.model_changed()
+        output = panel(controls, "03", "OUTPUT FORMAT")
+        controls.setStretch(1, 2)
+        self.formats = QButtonGroup(self)
+        keys = QGridLayout()
+        keys.setSpacing(7)
+        for i, fmt in enumerate(OUTPUTS):
+            key = QPushButton(fmt.upper())
+            key.setObjectName("format")
+            key.setCheckable(True)
+            self.formats.addButton(key, i)
+            keys.addWidget(key, i // 4, i % 4)
+        self.formats.button(0).setChecked(True)
+        output.addLayout(keys)
+        self.format_hint = label("", "hint")
+        self.format_hint.setWordWrap(True)
+        self.formats.buttonClicked.connect(self.format_changed)
+        self.format_changed()
+        output.addWidget(self.format_hint)
+        output.addStretch()
+        flags = QHBoxLayout()
+        flags.setContentsMargins(4, 0, 4, 0)
         self.resume = QCheckBox("Save plaintext pairs for resuming")
         self.overwrite = QCheckBox("Replace existing editions")
-        grid.addWidget(self.resume, 7, 0, 1, 3)
-        grid.addWidget(self.overwrite, 7, 3, 1, 2)
-        self.status = QLabel("Ready")
-        root.addWidget(self.status)
+        flags.addWidget(self.resume)
+        flags.addSpacing(15)
+        flags.addWidget(self.overwrite)
+        flags.addStretch()
+        form.addLayout(flags)
+
+        preview = panel(root, "04", "TRANSLATION MONITOR")
+        root.setStretch(root.count() - 1, 1)
+        self.status = label("Ready", "status")
+        preview.itemAt(0).layout().addWidget(self.status)
+        self.preview = QTextEdit()
+        self.preview.setMinimumHeight(66)
+        self.preview.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored
+        )
+        self.preview.setReadOnly(True)
+        self.preview.setPlaceholderText(
+            "The original and translated sentences will appear here."
+        )
+        preview.addWidget(self.preview, 1)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setValue(0)
-        root.addWidget(self.bar)
-        self.preview = QTextEdit()
-        self.preview.setReadOnly(True)
-        self.preview.setPlaceholderText("The latest sentence pair will appear here.")
-        root.addWidget(self.preview)
-        actions = QGridLayout()
-        root.addLayout(actions)
-        self.open = QPushButton("Open output folder")
+        preview.addWidget(self.bar)
+        actions = QHBoxLayout()
+        outer.addLayout(actions)
+        actions.setContentsMargins(22, 0, 22, 17)
+        self.open = QPushButton("OPEN OUTPUT FOLDER")
         self.open.clicked.connect(
             lambda: QDesktopServices.openUrl(
                 QUrl.fromLocalFile(str(self.worker.paths[0].parent.absolute()))
             )
         )
         self.open.hide()
-        actions.addWidget(self.open, 0, 0)
-        self.start = QPushButton("Translate book")
+        actions.addWidget(self.open)
+        self.summary = label("", "caption")
+        actions.addWidget(self.summary)
+        actions.addStretch()
+        self.start = QPushButton("TRANSLATE BOOK")
         self.start.setObjectName("primary")
         self.start.clicked.connect(self.translate)
-        actions.addWidget(self.start, 0, 1)
+        actions.addWidget(self.start)
         self.worker = None
+        self.source.currentIndexChanged.connect(self.update_summary)
+        self.target.currentIndexChanged.connect(self.update_summary)
+        self.formats.buttonClicked.connect(self.update_summary)
+        self.update_summary()
+        self.modes.buttonClicked.connect(
+            lambda button: self.apply_mode(button.text().lower())
+        )
+        self.apply_mode(self.settings.value("theme", "dark"))
+        screen = self.screen().availableGeometry()
+        self.resize(min(910, screen.width() - 40), min(740, screen.height() - 70))
+
+    def apply_mode(self, mode):
+        dark = mode != "light"
+        self.modes.buttons()[int(dark)].setChecked(True)
+        self.emblem.dark = dark
+        self.setStyleSheet(stylesheet(dark))
+        self.emblem.update()
+        self.settings.setValue("theme", "dark" if dark else "light")
+
+    def format_code(self):
+        return OUTPUTS[self.formats.checkedId()]
+
+    def update_summary(self):
+        self.summary.setText(
+            f"{self.source.currentData().upper()} → {self.target.currentData().upper()}    /    {self.format_code().upper()}    /    2 EDITIONS"
+        )
 
     def swap(self):
         a, b = self.source.currentIndex(), self.target.currentIndex()
@@ -178,7 +301,7 @@ class Window(QWidget):
         self.target.setCurrentIndex(a)
 
     def format_changed(self):
-        fmt = self.fmt.currentData()
+        fmt = self.format_code()
         if fmt in CALIBRE_OUTPUTS:
             hint = "Both editions use Calibre (ebook-convert)."
         elif fmt == "txt":
@@ -219,7 +342,7 @@ class Window(QWidget):
             self.target.currentData(),
             model,
             "auto" if external(model) else self.device.currentData(),
-            self.fmt.currentData(),
+            self.format_code(),
             Path(self.folder.text()) if self.folder.text() else None,
             Path(self.weights.text())
             if self.weights.text() and not external(model)
@@ -232,7 +355,7 @@ class Window(QWidget):
         self.worker.finished.connect(self.finished)
         self.open.hide()
         self.form.setEnabled(False)
-        self.start.setText("Cancel")
+        self.start.setText("CANCEL")
         self.preview.clear()
         self.worker.start()
 
@@ -248,7 +371,7 @@ class Window(QWidget):
     def finished(self):
         self.form.setEnabled(True)
         self.start.setEnabled(True)
-        self.start.setText("Translate book")
+        self.start.setText("TRANSLATE BOOK")
         self.bar.setRange(0, 100)
         self.bar.setValue(0 if self.worker.error else 100)
         self.status.setText("Stopped" if self.worker.error else "Both editions saved")

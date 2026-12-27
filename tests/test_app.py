@@ -103,6 +103,14 @@ class BookTests(unittest.TestCase):
         self.assertIsNotNone(ps[1].paragraph_format.space_after)
         self.assertIsNone(ps[3].paragraph_format.space_after)
 
+    @patch("libris.models.transformer")
+    def test_rtf_punctuation(self, loader):
+        text = "“Here’s the answer”—she said."
+        self.book.write_text(text, encoding="utf-8")
+        loader.return_value = str.upper
+        single, _ = convert(Job(self.book, "en", "es", fmt="rtf"))
+        self.assertEqual(" ".join(books.paragraphs(single)).strip(), text.upper())
+
     def test_dialogue_keeps_quotes_and_paragraph(self):
         speech = "“Keep the letter. I will visit Mr. Smith tomorrow. Will you wait?”"
         self.book.write_text(speech, encoding="utf-8")
@@ -242,13 +250,26 @@ class BookTests(unittest.TestCase):
         from libris.gui import QApplication, Window
 
         app = QApplication.instance() or QApplication([])
-        window = Window()
+        from PySide6.QtCore import QSettings
+
+        settings = QSettings(
+            str(self.book.with_suffix(".ini")), QSettings.Format.IniFormat
+        )
+        window = Window(settings)
+        self.assertEqual(window.modes.checkedButton().text(), "DARK")
+        window.modes.buttons()[0].click()
+        self.assertEqual(settings.value("theme"), "light")
+        second = Window(settings)
+        self.assertEqual(second.modes.checkedButton().text(), "LIGHT")
+        second.close()
+        window.modes.buttons()[1].click()
+        self.assertEqual(settings.value("theme"), "dark")
         window.path.setText(str(self.book))
         for fmt in ("pdf", "mobi", "azw3"):
-            window.fmt.setCurrentIndex(window.fmt.findData(fmt))
-            self.assertEqual(window.fmt.currentData(), fmt)
+            window.formats.button(books.OUTPUTS.index(fmt)).click()
+            self.assertEqual(window.format_code(), fmt)
             self.assertIn("Calibre", window.format_hint.text())
-        window.fmt.setCurrentIndex(window.fmt.findData("txt"))
+        window.formats.button(books.OUTPUTS.index("txt")).click()
         load.return_value = lambda line: "Hola."
         window.start.click()
         self.assertTrue(window.worker.wait(10000))

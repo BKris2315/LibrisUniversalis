@@ -1,0 +1,97 @@
+"""Colors, keycaps and the book emblem for the desktop reader."""
+
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import QWidget
+
+
+class BookMark(QWidget):
+    """Draw the page lines on a fixed grid so they stay sharp on high-DPI displays."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(94, 59)
+        self.dark = True
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        paper = "#e4d7a3" if self.dark else "#40382a"
+        for side in (-1, 1):
+            for i in range(10):
+                length = 29 if i % 3 else 32
+                x = 39 + side * 2
+                y = 17 + i * 3.9
+                painter.setPen(QPen(QColor(paper if side < 0 else "#ef542a"), 1.8))
+                painter.drawLine(QPointF(x, y), QPointF(x + side * length, y - 10))
+            painter.setPen(QPen(QColor(paper), 1.6))
+            painter.drawLine(QPointF(39 + side * 37, 12), QPointF(39 + side * 37, 46))
+            painter.drawLine(QPointF(39 + side * 37, 46), QPointF(39, 57))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#14aaa3" if self.dark else "#007d78"))
+        for x, y in [
+            (51, 9),
+            (58, 6),
+            (65, 3),
+            (72, 0),
+            (79, 6),
+            (79, 13),
+            (86, 13),
+            (79, 20),
+        ]:
+            painter.drawRoundedRect(x, y, 4, 4, 1, 1)
+
+
+def stylesheet(dark):
+    if dark:
+        base, panel, field, ink, muted, line, edge = (
+            "#10100f",
+            "#181815",
+            "#0d0e0d",
+            "#f0e5be",
+            "#c0b79b",
+            "#746b55",
+            "#4e4b40",
+        )
+        key, shadow, teal, hot = "#e5d7ab", "#918260", "#29c3b9", "#ff6335"
+    else:
+        base, panel, field, ink, muted, line, edge = (
+            "#e6dfc9",
+            "#f6efdb",
+            "#fffcef",
+            "#26241f",
+            "#5c5443",
+            "#95866a",
+            "#b8ac90",
+        )
+        key, shadow, teal, hot = "#eee2bc", "#a09676", "#27bcb3", "#ff693b"
+    return f"""
+    QWidget {{color:{ink}; background: transparent; font: 14px "Inter", "Segoe UI", sans-serif;}}
+    QWidget#window, QScrollArea, QWidget#surface {{background:{base}; border:0;}}
+    QFrame#panel {{background:{panel};border:1px solid {line};border-radius:16px;}}
+    QLabel#title {{font: bold 27px "DejaVu Sans Mono", "Consolas", monospace;letter-spacing:1px;}}
+    QLabel#caption, QLabel#label, QLabel#status {{font: bold 12px "DejaVu Sans Mono","Consolas",monospace;letter-spacing:1px;color:{muted};}}
+    QLabel#status {{color:{("#42cec5" if dark else "#006a66")};letter-spacing:0;}}
+    QLabel#hint {{color:{muted}; font-size:13px;}}
+    QLabel#number {{color:{("#ff805b" if dark else "#ad310b")};font:bold 13px "DejaVu Sans Mono","Consolas",monospace;}}
+    QLineEdit,QComboBox,QTextEdit {{background:{field};border:1px solid {edge};border-radius:7px;padding:7px 10px;selection-background-color:#176e6c;selection-color:white;}}
+    QLineEdit,QTextEdit {{placeholder-text-color:{muted};}}
+    QComboBox QAbstractItemView {{background:{field};color:{ink};selection-background-color:{teal};selection-color:#10100f;outline:0;}}
+    QPushButton {{background:{key};color:#211f17;border:1px solid {shadow};border-bottom:4px solid {shadow};
+                   border-radius:8px; padding:6px 12px;font:bold 13px "DejaVu Sans Mono","Consolas",monospace;}}
+    QPushButton#mode {{background:{panel};color:{ink};border-color:{line};padding:6px 10px;}}
+    QPushButton#mode:checked, QPushButton#format:checked, QPushButton#swap {{background:{teal};color:#0a2522;border-color:#117570;}}
+    QPushButton#format {{padding:9px 5px;font-size:14px;}}
+    QPushButton#swap {{font-size:18px;padding:2px 12px;}}
+    QPushButton#primary {{background:{hot};color:#1b130d;border-color:#b23b1e;padding:12px 21px;font-size:15px;}}
+    QPushButton:hover, QPushButton#mode:hover, QPushButton#format:hover, QPushButton#swap:hover, QPushButton#primary:hover {{border-color:{ink};}}
+    QPushButton:pressed {{border-bottom-width:1px;padding-top:9px;}}
+    QCheckBox {{font-size:13px;spacing:7px;}}
+    QCheckBox::indicator {{width:14px;height:14px;border:1px solid {line};background:{field};border-radius:4px;}}
+    QCheckBox::indicator:checked {{background:{teal};border:3px solid {field};width:10px;height:10px;}}
+    QProgressBar {{border:0;background:{edge};border-radius:3px;max-height:6px;}}
+    QProgressBar::chunk {{background:{teal};border-radius:3px;}}
+    QLineEdit:focus,QComboBox:focus,QTextEdit:focus,QPushButton:focus,QCheckBox:focus::indicator {{border-color:{teal};}}
+    QLineEdit:disabled,QComboBox:disabled,QPushButton:disabled {{color:{muted};background:{panel};border-color:{edge};}}
+    QToolTip {{background:{field};color:{ink};border:1px solid {line};padding:5px;}}
+    """

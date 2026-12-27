@@ -7,6 +7,8 @@ Translate a book locally and get two editions in one run. The first contains onl
 
 Try the [sample input](examples/story.txt) or download and open the [Spanish](examples/story.es.html) and [bilingual](examples/story.en-es.bilingual.html) HTML files in a browser. These examples were generated on CPU with OPUS-MT.
 
+[Linux executable and theme previews](docs/linux.md) · [Dark](docs/images/desktop-dark.png) · [Light](docs/images/desktop-light.png)
+
 ## Quick start
 
 Use Python 3.11 in a virtual environment on Windows or Linux. See the [installation guide](docs/guide.md#install) for platform-specific commands and optional converters.
@@ -30,7 +32,7 @@ Open `editions/story.es.epub` for Spanish alone or `editions/story.en-es.bilingu
 
 For **PDF, MOBI and AZW3 output**, install [Calibre](https://calibre-ebook.com/) and make sure `ebook-convert` is on PATH. The same tool reads DRM-free Kindle books. Legacy DOC input requires LibreOffice. Scanned pages need OCR first.
 
-Choose **Format** in the desktop app or use `--format pdf`, `--format mobi` or `--format azw3` in the terminal. [See the layout guide](docs/guide.md#reading-layout) for paragraph rules, justified text and tips on exporting several formats from one translation.
+Choose one of the eight **Output Format** keys in the desktop app or use `--format pdf`, `--format mobi` or `--format azw3` in the terminal. [See the layout guide](docs/guide.md#reading-layout) for paragraph rules, justified text and tips on exporting several formats from one translation.
 
 ## Languages
 

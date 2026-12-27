@@ -1,5 +1,6 @@
 """Write paragraph-based books from shared sentence translations."""
 
+import re
 from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -140,6 +141,9 @@ def render(path, paragraphs, translations, source, target, bilingual, metadata):
     pandoc = [converter("pandoc"), "-f", "html", "-M", f"lang={target}"]
     if fmt == "rtf":
         rtf = run([*pandoc, "--standalone", "-t", "rtf"], html.encode())
+        # Delimit Unicode controls before the ASCII punctuation fallback.
+        # Without the space Pandoc may drop the letter following a curly quote.
+        rtf = re.sub(rb"""(\\u-?\d+)(?=["'-])""", rb"\1 ", rtf)
         path.write_bytes(rtf.replace(b"\\pard \\ql ", b"\\pard \\qj "))
         return
     if metadata.author:
