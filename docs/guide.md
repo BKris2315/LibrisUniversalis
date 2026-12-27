@@ -28,7 +28,6 @@ libris gui
 
 For terminal use alone, omit the `gui` extra. If using only Ollama or llama.cpp, omit `models`. The core package includes Pandoc. Legacy DOC needs [LibreOffice](https://www.libreoffice.org/) with `soffice` on PATH. MOBI and AZW3 input and PDF, MOBI and AZW3 output need [Calibre](https://calibre-ebook.com/) with `ebook-convert` on PATH. On Windows the usual folders are `C:\Program Files\LibreOffice\program` and `C:\Program Files\Calibre2`.
 
-
 ## Translate
 
 In the desktop app select a book, then choose the source language on the left and the target on the right. Pick a model, select **Format** for both editions, then click **Translate book**. Leave **Weights** blank to download the matching Transformers model on first use.
@@ -48,15 +47,15 @@ The sample translation writes `editions/story.es.epub` and `editions/story.en-es
 
 Run `libris translate PATH --source CODE --target CODE` with a file path and two different [language codes](../README.md#languages). Quote paths containing spaces.
 
-| Option | Default | Effect |
-| --- | --- | --- |
-| `--model` | `opus` | Select a [model variant](models.md). |
-| `--device` | `auto` | Use `cpu` or `cuda` to force a device for OPUS or NLLB. Leave on auto for server models. |
-| `--weights` | Download on demand | Supply a local OPUS or NLLB model directory with tokenizer files. |
-| `--format` | `epub` | Choose `epub`, `html`, `txt`, `docx`, `rtf`, `pdf`, `mobi` or `azw3` for both editions. |
-| `--output` | Input directory | Set a destination folder. Missing directories are created. |
-| `--resume` | Off | Save sentence pairs on disk and reuse matches. |
-| `--overwrite` | Off | Replace existing editions without asking. |
+| Option          | Default            | Effect                                                                                                  |
+| --------------- | ------------------ | ------------------------------------------------------------------------------------------------------- |
+| `--model`     | `opus`           | Select a [model variant](models.md).                                                                     |
+| `--device`    | `auto`           | Use `cpu` or `cuda` to force a device for OPUS or NLLB. Leave on auto for server models.            |
+| `--weights`   | Download on demand | Supply a local OPUS or NLLB model directory with tokenizer files.                                       |
+| `--format`    | `epub`           | Choose `epub`, `html`, `txt`, `docx`, `rtf`, `pdf`, `mobi` or `azw3` for both editions. |
+| `--output`    | Input directory    | Set a destination folder. Missing directories are created.                                              |
+| `--resume`    | Off                | Save sentence pairs on disk and reuse matches.                                                          |
+| `--overwrite` | Off                | Replace existing editions without asking.                                             |
 
 The CLI sends progress to standard error and prints the two finished paths to standard output. Filenames depend on the input stem, languages and format. Use different folders to compare models.
 
@@ -94,12 +93,12 @@ libris translate examples/story.txt --source en --target es --output editions --
 
 ## Troubleshooting
 
-| Symptom | What to check |
-| --- | --- |
-| `libris` command unavailable | Activate the environment used for installation. Try `python -m libris list`. |
-| OPUS fails to load | Check the exact source-to-target pair, connection and disk space. See [model selection](models.md). |
-| CUDA unavailable or out of memory | Retry with `--device cpu` or a smaller model. For server models change the server configuration. |
-| DOC or Kindle import fails, or PDF or Kindle export fails | Run `soffice --version` or `ebook-convert --version` in the same terminal. Restart it after changing PATH. |
-| Empty or scrambled PDF text | Try selecting and copying text in a PDF reader. Run OCR or use an EPUB or TXT source if the reading order is wrong. |
-| Local server connection fails | Check the [server port, loaded model and launch command](models.md). |
-| Existing file error | Choose another output folder or use `--overwrite` in a script to allow replacement. |
+| Symptom                                                   | What to check                                                                                                       |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `libris` command unavailable                            | Activate the environment used for installation. Try `python -m libris list`.                                      |
+| OPUS fails to load                                        | Check the exact source-to-target pair, connection and disk space. See [model selection](models.md).                  |
+| CUDA unavailable or out of memory                         | Retry with `--device cpu` or a smaller model. For server models change the server configuration.                  |
+| DOC or Kindle import fails, or PDF or Kindle export fails | Run `soffice --version` or `ebook-convert --version` in the same terminal. Restart it after changing PATH.      |
+| Empty or scrambled PDF text                               | Try selecting and copying text in a PDF reader. Run OCR or use an EPUB or TXT source if the reading order is wrong. |
+| Local server connection fails                             | Check the [server port, loaded model and launch command](models.md).                                                 |
+| Existing file error                                       | Choose another output folder or use `--overwrite` in a script to allow replacement.                       |
