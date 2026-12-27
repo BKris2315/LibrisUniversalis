@@ -7,80 +7,59 @@ Translate a book locally and get two editions in one run. The first contains onl
 
 Try the [sample input](examples/story.txt) or download and open the [Spanish](examples/story.es.html) and [bilingual](examples/story.en-es.bilingual.html) HTML files in a browser. These examples were generated on CPU with OPUS-MT.
 
-## Install
+## Quick start
 
-Use 64-bit Python 3.11 in the repository directory. The first installation includes PyTorch and can take several gigabytes. For NVIDIA acceleration, install the appropriate [PyTorch build](https://pytorch.org/get-started/locally/) inside the virtual environment before installing the app.
+Use Python 3.11 in a virtual environment on Windows or Linux. See the [installation guide](docs/guide.md#install) for platform-specific commands and optional converters.
 
-**Windows PowerShell**
-
-```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
+```sh
 python -m pip install ".[gui,models]"
 libris gui
 ```
 
-**Linux**
+To try the included sample in a terminal, run this from the repository folder. The first run downloads the English-to-Spanish OPUS model.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install ".[gui,models]"
-libris gui
+```sh
+libris translate examples/story.txt --source en --target es --device cpu --output editions
 ```
 
-For terminal use alone, omit the `gui` extra. If using only Ollama or llama.cpp, omit `models`. The core package includes Pandoc. Legacy DOC needs [LibreOffice](https://www.libreoffice.org/) with `soffice` on PATH. MOBI and AZW3 need [Calibre](https://calibre-ebook.com/) with `ebook-convert` on PATH. On Windows the usual folders are `C:\Program Files\LibreOffice\program` and `C:\Program Files\Calibre2`.
+Open `editions/story.es.epub` for Spanish alone or `editions/story.en-es.bilingual.epub` for both languages.
 
-## Translate
+| Input | Output |
+| --- | --- |
+| TXT, DOC, DOCX, RTF, EPUB, MOBI, AZW3, text PDF | EPUB, HTML, TXT, DOCX, RTF |
 
-In the desktop app select a book, then choose the source language on the left and the target on the right. Pick a format and model and click **Translate book**. Leave **Weights** blank to download the matching Transformers model on first use.
+Legacy DOC requires LibreOffice. MOBI and AZW3 require Calibre and DRM-free files. The app extracts text and reflows it. Scanned pages need OCR first.
 
-The same job from a terminal looks like this.
+## Languages
 
-```bash
-libris list
-libris translate examples/story.txt --source en --target es --model opus --device cpu --format epub --output editions
-libris translate novel.epub --source en --target hu --model nllb-600m --format html --resume
-libris translate --help
-```
+All 22 languages below are available as **both source and target**. Choose two different languages. Use the same codes for `--source` and `--target`. Run `libris list` to see the languages and models in your installed version.
 
-The first command that translates writes `editions/story.es.epub` and `editions/story.en-es.bilingual.epub`. By default, files go next to the input. Existing editions require explicit `--overwrite`. Stop with Cancel or Ctrl+C.
+| Language | Code | Language | Code |
+| --- | --- | --- | --- |
+| Arabic | `ar` | Italian | `it` |
+| Chinese | `zh` | Japanese | `ja` |
+| Czech | `cs` | Korean | `ko` |
+| Dutch | `nl` | Polish | `pl` |
+| English | `en` | Portuguese | `pt` |
+| Finnish | `fi` | Romanian | `ro` |
+| French | `fr` | Russian | `ru` |
+| German | `de` | Spanish | `es` |
+| Greek | `el` | Swedish | `sv` |
+| Hindi | `hi` | Turkish | `tr` |
+| Hungarian | `hu` | Ukrainian | `uk` |
 
-Use `--resume` from the first run for long books. It stores **plaintext** source and translated sentences in `.libris.sqlite` in the output folder. Repeat the command with the same model, languages and output directory to reuse completed sentences. Use a fresh directory after changing server weights or replacing a local model. Without this option, repeated sentences are cached in memory for one job.
+For example, `--source hu --target en` reads Hungarian and writes English. Reverse the codes to translate English into Hungarian. The selected model must support that direction. OPUS looks for a separate model per direction. NLLB uses Simplified Chinese for `zh` and Modern Standard Arabic for `ar`.
 
-## Choose a model
+## Documentation
 
-| Hardware starting point | CLI option | Setup |
-| --- | --- | --- |
-| CPU | `opus` | Small, pair-specific [OPUS-MT](https://huggingface.co/Helsinki-NLP/opus-mt-en-es). A direct model must exist under `Helsinki-NLP/opus-mt-SOURCE-TARGET`. |
-| CPU or modest GPU | `nllb-600m`, `nllb-1.3b` | Multilingual [NLLB-200](https://huggingface.co/facebook/nllb-200-distilled-600M), CC BY-NC 4.0, intended for research. |
-| Larger GPU | `nllb-3.3b` | Same language mapping with larger weights. |
-| Modest to high memory | `gemma-4b`, `gemma-12b`, `gemma-27b` | [TranslateGemma](https://ollama.com/library/translategemma) via Ollama. Model downloads are approximately 3.3, 8.1 and 17 GB respectively. Budget additional memory for inference. |
-| Quantized CPU through high-end GPU | `hy-mt3` | [Tencent Hy-MT3](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) via llama.cpp. Select 1.8B, 7B or 30B-A3B weights when starting the server. |
+- [User guide](docs/guide.md) covers setup, the desktop app, terminal options, resuming a book and troubleshooting.
+- [Model guide](docs/models.md) covers OPUS-MT, NLLB-200, TranslateGemma and Hy-MT3, including CPU, GPU and local server setup.
+- [Licensing and book rights](docs/licensing.md) explains how to share the software and what to check before distributing a translation.
 
-Check the individual model terms before use. The models have different licenses and language coverage. Test a representative chapter before choosing a model for an entire book.
+## Development
 
-**OPUS and NLLB** run in the app. `--device auto` uses CUDA when available and otherwise CPU. Force `cpu` or `cuda` as needed. For offline use, pass `--weights /path/to/model` pointing to a complete compatible Transformers model and tokenizer directory.
+Install the GUI extra and run `python -m unittest discover -v` from the repository root. Tests use substitute model responses and require no downloaded weights.
 
-**TranslateGemma** requires [Ollama](https://ollama.com/). Start it locally, then run the following commands. Substitute the corresponding size in both commands to change variants.
+## License
 
-```bash
-ollama pull translategemma:4b
-libris translate examples/story.txt --source en --target es --model gemma-4b --output gemma
-```
-
-**Hy-MT3** requires a [llama.cpp](https://github.com/ggml-org/llama.cpp) build supporting your chosen GGUF. Start the server with the downloaded file in one terminal, then run Libris in another.
-
-```bash
-llama-server -m path/to/model.gguf --alias hy-mt3 --host 127.0.0.1 --port 8080
-libris translate examples/story.txt --source en --target es --model hy-mt3 --output tencent
-```
-
-For these server models, configure GPU offload and memory in the server. Libris sends each passage to the local chat endpoint on port 11434 or 8080. Use a trusted local server and local weights.
-
-## Reading and export limits
-
-- Inputs include UTF-8 TXT, DOC, DOCX (also accepted as .docs), RTF, EPUB, DRM-free AZW3/MOBI and text PDFs. Export cloud documents to DOCX first. Scanned pages require separate OCR. PDF reading order and Kindle title or navigation text may need cleanup.
-- Outputs include EPUB, HTML, TXT, DOCX and RTF. HTML and EPUB request that readers keep pairs together. Page breaks depend on the reader. These are reflowed text editions. Images, original layout, chapter hierarchy and complex tables are not preserved.
-- TXT uses one paragraph per line. Sentence splitting uses pySBD with English punctuation rules as a fallback. Very long units are subdivided for inference and rejoined. Each sentence is translated independently, so names, pronouns and literary style may need review.
-- Run `python -m unittest discover -v` with the GUI extra installed. Tests use substitute model responses and require no weights.
+Copyright © 2026 Libris Universalis contributors. The original software and documentation are licensed under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`). You may use, modify and redistribute them, including commercially, under those terms. The software comes without warranty. Books, model weights and third-party components have their own terms.
