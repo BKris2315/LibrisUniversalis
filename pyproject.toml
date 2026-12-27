@@ -10,11 +10,23 @@ readme = "README.md"
 license = "LicenseRef-Libris-Universalis-Noncommercial-1.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-dependencies = ["beautifulsoup4>=4.12", "pypdf>=5", "python-docx>=1.1", "pysbd>=0.3.4", "pypandoc_binary>=1.15"]
+dependencies = [
+    "beautifulsoup4>=4.12.3,<5",
+    "pypdf>=5",
+    "python-docx>=1.1.2",
+    "pysbd>=0.3.4",
+    "pypandoc_binary>=1.15",
+]
 
 [project.optional-dependencies]
 gui = ["PySide6-Essentials>=6.6,<7"]
-models = ["torch>=2.6", "transformers>=4.57,<5", "sentencepiece", "sacremoses", "protobuf"]
+models = [
+    "torch>=2.6,<3",
+    "transformers>=4.57,<6",
+    "sentencepiece>=0.2",
+    "sacremoses>=0.1.1",
+    "protobuf>=6.31.1,<7",
+]
 
 [project.scripts]
 libris = "libris.__main__:main"

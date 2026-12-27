@@ -1,0 +1,16 @@
+# Full desktop and local models, tested on Python 3.10.13.
+# Use in a dedicated environment. For shared Python, install ".[gui,models]"
+# directly so pip can reuse already installed compatible versions.
+.[gui,models]
+beautifulsoup4==4.15.0
+pypdf==7.4.2
+python-docx==1.2.0
+pysbd==0.3.4
+pypandoc_binary==1.17
+PySide6-Essentials==6.12.1
+torch==2.14.1
+transformers==5.20.2
+sentencepiece==0.2.3
+sacremoses==0.2.0
+# Google API Core and googleapis-common-protos require protobuf below 7.
+protobuf==6.33.6

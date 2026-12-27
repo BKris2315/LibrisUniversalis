@@ -11,12 +11,14 @@ Try the [sample input](examples/story.txt) or download and open the [Spanish](ex
 
 ## Quick start
 
-Use Python 3.11 in a virtual environment on Windows or Linux. See the [installation guide](docs/guide.md#install) for platform-specific commands and optional converters.
+Use Python 3.10 or newer in a virtual environment on Windows or Linux. See the [installation guide](docs/guide.md#install) for platform-specific commands and optional converters.
 
 ```sh
 python -m pip install ".[gui,models]"
 libris gui
 ```
+
+For a shared Python installation, preview dependency changes with `python -m pip install --dry-run ".[gui,models]"`. The command above reuses compatible installed packages. To reproduce the direct dependency versions tested on Linux with Python 3.10.13, use `python -m pip install -r requirements.txt` in a dedicated environment. The [version pins](requirements.txt) include the desktop and local models.
 
 To try the included sample in a terminal, run this from the repository folder. The first run downloads the English-to-Spanish OPUS model.
 
