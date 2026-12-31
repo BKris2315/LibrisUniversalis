@@ -405,7 +405,14 @@ def publish(library, book=None, dictionaries=None):
     return _write_index(library, payload)
 
 
-ASSET_NAMES = ("reader.css", "reader.js", "live.js", "files.js")
+ASSET_NAMES = (
+    "reader.css",
+    "reader.js",
+    "live.js",
+    "files.js",
+    "controls.js",
+    "preferences.json",
+)
 
 
 def shelf_index(library):

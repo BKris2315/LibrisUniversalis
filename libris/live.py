@@ -148,13 +148,14 @@ class SpeechHandler(BaseHTTPRequestHandler):
     def valid(self):
         return (
             self.path == "/speak"
-            and self.headers.get("Origin") == "null"
+            and self.headers.get("Origin") in ("null", "file://")
             and self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
         )
 
     def reply(self, status, body=b""):
         self.send_response(status)
-        self.send_header("Access-Control-Allow-Origin", "null")
+        self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "POST")
         self.send_header("Access-Control-Allow-Headers", "Content-Type,X-Libris-Key")
         self.send_header("Access-Control-Allow-Private-Network", "true")

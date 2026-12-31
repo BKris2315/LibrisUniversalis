@@ -9,7 +9,7 @@
   <button id="home">← Files</button>
   <select id="books" aria-label="Library"></select>
   <button id="saved">Words</button>
-  <button id="theme">Dark</button>
+  <button id="theme">Settings</button>
 </header>
 <div id="files" hidden>
   <div class="tools">
@@ -40,7 +40,7 @@
 </div>
 <div id="workspace" hidden>
 <aside>
-  <div class="railTitle">CONTENTS</div>
+  <div class="railTitle">CONTENTS</div><div id="bookTitle"></div>
   <div id="toc"></div>
 </aside>
 <main hidden>
@@ -49,7 +49,7 @@
     <select id="chapters" aria-label="Chapter"></select>
     <button id="next" aria-label="Next chapter">→</button>
     <select id="mode" aria-label="Reading mode"></select>
-    <button id="focus">Focus</button>
+    <button id="focus" title="Toggle contents">Focus</button>
     <button id="smaller">A−</button><button id="larger">A+</button>
   </nav>
   <div id="label"></div>
@@ -60,11 +60,19 @@
 </main>
 </div>
 <footer hidden>
-  <progress id="progress" max="1" value="0" aria-label="Chapter progress"></progress>
-  <button id="leave">Files</button>
-  <select id="voice" aria-label="Narration"></select>
+  <div id="track">
+    <output id="chapterProgress"></output>
+    <input id="progress" type="range" min="0" value="0" aria-label="Chapter position">
+    <output id="bookProgress"></output>
+  </div>
+  <div class="transport">
+    <button id="before" title="Previous paragraph" aria-label="Previous paragraph">❮</button>
+    <button id="speak">▶ Play</button>
+    <button id="after" title="Next paragraph" aria-label="Next paragraph">❯</button>
+  </div>
+  <label id="listen">Listen in <select id="language" aria-label="Spoken language"></select></label>
+  <select id="voice" aria-label="Narration source"></select>
   <select id="preset" aria-label="Kokoro voice" hidden></select>
-  <button id="speak">Read aloud</button>
   <audio controls preload="metadata"></audio>
   <select id="rate" aria-label="Reading speed"><option value="0.75">0.75×</option><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option></select>
   <span id="status" role="status"></span>
@@ -75,8 +83,18 @@
   <div id="info"></div>
   <button id="save">Save word</button>
 </dialog>
+<dialog id="preferences">
+  <h2>Settings</h2>
+  <label>Theme <select id="palette"></select></label>
+  <h3>Keyboard shortcuts</h3>
+  <div id="bindings"></div>
+  <div id="keyWarning" role="alert"></div>
+  <div class="settingsActions"><button id="defaults">Reset keys</button><button id="discard">Cancel</button><button id="apply">Save</button></div>
+</dialog>
+<script type="application/json" id="defaultsData">@preferences.json</script>
 <script type="application/json" id="data">@library</script>
 <script>@reader.js</script>
 <script>@live.js</script>
+<script>@controls.js</script>
 <script>@files.js</script>
 </html>

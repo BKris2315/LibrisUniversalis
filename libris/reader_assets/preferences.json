@@ -1,0 +1,18 @@
+{
+  "themes":{"light":"Parchment","dark":"Charcoal","sage":"Sage","midnight":"Midnight"},
+  "actions":{
+    "settings":["Settings","Ctrl+,"],
+    "translator":["Translator","Ctrl+1"],
+    "library":["Library","Ctrl+2"],
+    "open":["Read a file","Ctrl+O"],
+    "play":["Play or pause","Space"],
+    "before":["Previous paragraph","Alt+Up"],
+    "after":["Next paragraph","Alt+Down"],
+    "previous":["Previous chapter","Alt+Left"],
+    "next":["Next chapter","Alt+Right"],
+    "focus":["Focus mode","F9"],
+    "larger":["Larger text","Ctrl+="],
+    "smaller":["Smaller text","Ctrl+-"],
+    "saved":["Saved words","Alt+W"]
+  }
+}

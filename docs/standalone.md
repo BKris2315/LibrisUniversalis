@@ -6,6 +6,8 @@ The standalone reader opens a file list. Search by title, author or file name, s
 
 [Phone-width preview in Chrome](images/reader-phone.png)
 
+Select **Settings** for [themes and keyboard shortcuts](reader.md#settings-and-shortcuts). Portable settings stay on the device. In a bilingual book, **Listen in** controls narration independently of the text layout.
+
 ## Linux and Windows
 
 With Libris installed, run `libris-reader` or `python -m libris library`. This opens the desktop shelf in a separate Chrome, Edge or Chromium app window if one is available. The fallback opens the default browser. In a Linux bundle, use `./dist/LibrisReader` or `./dist/LibrisUniversalis/LibrisUniversalis library`.

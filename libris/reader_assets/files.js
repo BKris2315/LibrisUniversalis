@@ -80,7 +80,7 @@ function drawFiles() {
   const files=Object.entries(shelf.books).map(([id,b])=>{
     const pos=state.positions[id], record=imports.get(id);
     const audio=b.chapters.some(c=>Object.keys(c.audio).length || c.rows[0][3]);
-    const percent=pos ? Math.min(100,Math.floor(100*(pos.chapter+(pos.row+1)/b.chapters[pos.chapter].rows.length)/b.chapters.length)) : 0;
+    const percent=pos ? bookPercent(b,pos) : 0;
     return {id,b,audio,percent,title:b.title,author:b.author||"",name:record?.name||"",
       recent:pos?.opened||0,added:record?.added||0};
   }).filter(f=>[f.title,f.name,f.author].join(" ").toLowerCase().includes(search)
@@ -135,7 +135,7 @@ function showFiles() {
   drawFiles();
   scrollTo(0,0);
 }
-$("#leave").onclick=$("#home").onclick=()=>{location.hash="library";showFiles();};
+$("#home").onclick=()=>{location.hash="library";showFiles();};
 addEventListener("hashchange",()=>{
   if (location.hash!=="#read") showFiles();
   else if ($("#files").hidden===false && shelf.books[state.last]) {

@@ -42,7 +42,7 @@ class BookMark(QWidget):
             painter.drawRoundedRect(x, y, 4, 4, 1, 1)
 
 
-def stylesheet(dark):
+def stylesheet(dark, mode=None):
     if dark:
         base, panel, field, ink, muted, line, edge = (
             "#10100f",
@@ -65,6 +65,28 @@ def stylesheet(dark):
             "#b8ac90",
         )
         key, shadow, teal, hot = "#eee2bc", "#a09676", "#27bcb3", "#ff693b"
+    if mode == "sage":
+        base, panel, field, ink, muted, line, edge = (
+            "#dbe6dd",
+            "#eff5eb",
+            "#f8fbf4",
+            "#1f352e",
+            "#465d50",
+            "#82998c",
+            "#afc6b6",
+        )
+        key, shadow, teal, hot = "#dae9d7", "#889d89", "#78ceb3", "#f3ac69"
+    elif mode == "midnight":
+        base, panel, field, ink, muted, line, edge = (
+            "#131928",
+            "#1c2438",
+            "#101623",
+            "#ecefff",
+            "#b1bddb",
+            "#65779e",
+            "#445379",
+        )
+        key, shadow, teal, hot = "#d5ddf6", "#7e8fbb", "#93bfef", "#ffa679"
     return f"""
     QWidget {{color:{ink}; background: transparent; font: 14px "Inter", "Segoe UI", sans-serif;}}
     QWidget#window, QMessageBox, QScrollArea, QWidget#surface {{background:{base}; border:0;}}

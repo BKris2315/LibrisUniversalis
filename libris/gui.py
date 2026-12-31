@@ -1,8 +1,9 @@
+import json
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -18,8 +19,8 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
-    QStackedWidget,
     QSizePolicy,
+    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -35,6 +36,7 @@ from . import jobs
 from .books import CALIBRE_OUTPUTS, INPUTS, OUTPUTS
 from .core import Job, confirm_outputs, convert
 from .models import DEVICES, LANGUAGES, MODELS, external, ollama_tag
+from .preferences import THEMES, Preferences, bindings
 from .theme import BookMark, stylesheet
 
 
@@ -103,8 +105,37 @@ class Window(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         self.pages = QStackedWidget()
-        self.pages.addWidget(scroll)
-        outer.addWidget(self.pages)
+        translator = QWidget()
+        translator_layout = QVBoxLayout(translator)
+        translator_layout.setContentsMargins(0, 0, 0, 0)
+        translator_layout.addWidget(scroll)
+        self.pages.addWidget(translator)
+        nav = QHBoxLayout()
+        nav.setSpacing(10)
+        nav.setContentsMargins(18, 9, 18, 9)
+        self.nav = {}
+        for name, title in (
+            ("translator", "Translator"),
+            ("library", "Library"),
+            ("open", "Read file"),
+            ("settings", "Settings"),
+        ):
+            if name == "settings":
+                nav.addStretch()
+            b = QPushButton(title)
+            b.setObjectName("mode")
+            b.setCheckable(name != "open")
+            b.clicked.connect(lambda checked=False, key=name: self.command(key))
+            self.nav[name] = b
+            nav.addWidget(b)
+        outer.addLayout(nav)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.pages)
+        self.preferences = Preferences(self)
+        self.stack.addWidget(self.preferences)
+        outer.addWidget(self.stack)
+        self.pages.currentChanged.connect(self.update_nav)
+        self.install_keys()
         self.library = None
         self.reader_page = None
         self.speech_workers = []
@@ -124,14 +155,6 @@ class Window(QWidget):
         heading.addWidget(label("LOCAL BOOK TRANSLATOR", "caption"))
         top.addLayout(heading)
         top.addStretch()
-        for text, action in [
-            ("LIBRARY", lambda: self.open_reader()),
-            ("READ FILE", lambda: self.open_reader(True)),
-        ]:
-            button = QPushButton(text)
-            button.setObjectName("mode")
-            button.clicked.connect(action)
-            top.addWidget(button)
         self.modes = QButtonGroup(self)
         for key in ("Light", "Dark"):
             button = QPushButton(key.upper())
@@ -275,7 +298,7 @@ class Window(QWidget):
         preview.addWidget(self.bar)
         actions = QHBoxLayout()
         actions.setSpacing(14)
-        outer.addLayout(actions)
+        translator_layout.addLayout(actions)
         actions.setContentsMargins(26, 10, 26, 20)
         self.open = QPushButton("OPEN OUTPUT FOLDER")
         self.open.clicked.connect(
@@ -303,6 +326,84 @@ class Window(QWidget):
         self.apply_mode(self.settings.value("theme", "dark"))
         screen = self.screen().availableGeometry()
         self.resize(min(1000, screen.width() - 40), min(848, screen.height() - 70))
+
+    def update_nav(self):
+        for name, button in self.nav.items():
+            button.setChecked(
+                name
+                == (
+                    "settings"
+                    if self.stack.currentIndex()
+                    else ("translator", "library", "open")[self.pages.currentIndex()]
+                )
+            )
+            button.setEnabled(not self.stack.currentIndex() or name == "settings")
+
+        for name, shortcut in self.shortcuts.items():
+            shortcut.setEnabled(
+                not self.stack.currentIndex()
+                and (name in self.nav or self.pages.currentIndex() == 2)
+            )
+
+    def install_keys(self):
+        for shortcut in getattr(self, "shortcuts", {}).values():
+            shortcut.setEnabled(False)
+            shortcut.deleteLater()
+        self.shortcuts = {}
+        self.keys = {}
+        for name, key in bindings(self.settings).items():
+            if name in self.nav:
+                self.nav[name].setToolTip(key)
+            if not key:
+                continue
+            sequence = QKeySequence(key)
+            self.keys[sequence.toString()] = name
+            shortcut = QShortcut(sequence, self)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(lambda action=name: self.command(action))
+            self.shortcuts[name] = shortcut
+        self.update_nav()
+
+    def eventFilter(self, watched, event):
+        # Chromium accepts ShortcutOverride for some keys, including Space.
+        if (
+            event.type() == QEvent.Type.KeyPress
+            and self.stack.currentIndex() == 0
+            and self.pages.currentIndex() == 2
+        ):
+            action = self.keys.get(QKeySequence(event.keyCombination()).toString())
+            if action:
+                if not event.isAutoRepeat():
+                    self.command(action)
+                return True
+        return False
+
+    def close_settings(self):
+        self.stack.setCurrentIndex(0)
+        self.update_nav()
+        if self.pages.currentIndex() == 2:
+            self.web.setFocus()
+
+    def command(self, name):
+        if name == "settings":
+            if self.stack.currentIndex():
+                self.close_settings()
+            else:
+                self.preferences.refresh()
+                self.stack.setCurrentIndex(1)
+        elif name in self.nav:
+            if not (self.library and self.library.busy()):
+                if self.pages.currentIndex() == 2:
+                    self.leave_reader()
+                if name == "translator":
+                    self.show_translator()
+                elif name == "open" or self.pages.currentIndex() != 1:
+                    self.open_reader(name == "open")
+        elif self.pages.currentIndex() == 2:
+            self.web.page().runJavaScript(
+                "window.readerCommand?.(" + json.dumps(name) + ")"
+            )
+        self.update_nav()
 
     def show_translator(self):
         self.pages.setCurrentIndex(0)
@@ -355,10 +456,12 @@ class Window(QWidget):
             self.reader_page = QWidget()
             layout = QVBoxLayout(self.reader_page)
             layout.setContentsMargins(0, 0, 0, 0)
-            back = QPushButton("← Library")
-            back.clicked.connect(self.leave_reader)
-            layout.addWidget(back, 0, Qt.AlignmentFlag.AlignLeft)
             self.web = QWebEngineView()
+            self.web.loadFinished.connect(self.reader_loaded)
+            # Chapter tracks and EPUB overlays are local files in the user's shelf.
+            self.web.settings().setAttribute(
+                QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True
+            )
             self.web.settings().setAttribute(
                 QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True
             )
@@ -372,12 +475,18 @@ class Window(QWidget):
             QUrl(
                 reader_url(
                     index,
-                    fragment="book=" + key if key else "",
+                    fragment="desktop="
+                    + self.settings.value("theme", "dark")
+                    + ("&book=" + key if key else ""),
                     program=program or self.settings.value("speechPath", ""),
                     on_start=self.speech_workers.append,
                 )
             )
         )
+
+    def reader_loaded(self, ok):
+        if ok and self.web.focusProxy():
+            self.web.focusProxy().installEventFilter(self)
 
     def stop_speech(self):
         for process in self.speech_workers:
@@ -392,12 +501,19 @@ class Window(QWidget):
         self.pages.setCurrentIndex(1)
 
     def apply_mode(self, mode):
-        dark = mode != "light"
+        mode = mode if mode in THEMES else "dark"
+        dark = mode in ("dark", "midnight")
         self.modes.buttons()[int(dark)].setChecked(True)
         self.emblem.dark = dark
-        self.setStyleSheet(stylesheet(dark))
+        self.setStyleSheet(stylesheet(dark, mode))
+        if self.library:
+            self.library.setStyleSheet(self.styleSheet() + self.library.library_style)
+        if self.reader_page:
+            self.web.page().runJavaScript(
+                "window.desktopTheme?.(" + json.dumps(mode) + ")"
+            )
         self.emblem.update()
-        self.settings.setValue("theme", "dark" if dark else "light")
+        self.settings.setValue("theme", mode)
 
     def format_code(self):
         return OUTPUTS[self.formats.checkedId()]

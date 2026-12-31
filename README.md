@@ -13,9 +13,9 @@ Try the [sample input](examples/story.txt) or download and open the [Spanish](ex
 
 Open **Library → Editions** and search by translated title, author and language. Download an available Gutenberg EPUB, open a library listing or pair a local edition. Optional multilingual MiniLM compares paragraph meaning on your CPU. Choose **Match continuous text** for editions with missing or inconsistent chapter headings. The original, the paired edition and any machine translation remain separate.
 
-The desktop reader can [narrate English on demand](docs/reader.md#listen-as-you-read) using Book2Speech and Kokoro. Select a voice, choose a passage and press Play. A highlight follows the current word.
+The desktop reader can [narrate English on demand](docs/reader.md#listen-as-you-read) using Book2Speech and Kokoro. Choose **Listen in** to hear one language while reading both. Highlight a paragraph to start there, or drag the progress bar to move through a chapter. [Settings and keyboard shortcuts](docs/reader.md#settings-and-shortcuts) are available across the desktop app.
 
-![Libris reading a bilingual chapter with live narration](docs/images/live-reader.png)
+![Libris reading a bilingual chapter with English narration](docs/images/live-reader.png)
 
 ## Standalone reader
 

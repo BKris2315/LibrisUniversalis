@@ -138,7 +138,10 @@ function contents() {
   list.replaceChildren();
   book.chapters.forEach((c,i)=>{
     const choice=document.createElement("button");
-    choice.textContent=String(i+1).padStart(2,"0")+"   "+c.title;
+    const num=document.createElement("span");
+    num.className="num";
+    num.textContent=String(i+1).padStart(2,"0");
+    choice.append(num,document.createTextNode(c.title));
     choice.onclick=()=>openChapter(i);
     if(i===position.chapter)choice.setAttribute("aria-current","page");
     list.append(choice);

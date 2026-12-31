@@ -205,7 +205,6 @@ class Library(QWidget):
         ]
         row(
             layout,
-            button("← Translator", self.host.show_translator),
             label("LIBRARY", "title"),
             label("SOURCE"),
             self.lang[0],

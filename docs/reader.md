@@ -1,8 +1,34 @@
 # Read and listen in Libris
 
-**READ FILE** imports a book and opens it inside the desktop window. Use **← Library** to leave the reader, then **← Translator** to return to the translation form. Choose source and target languages in the desktop app first. Libris bilingual HTML already carries both languages. **LIBRARY** opens the catalogue and your shelf. The page works without a web server.
+**READ FILE** imports a book and opens it inside the desktop window. Use **Library** or **Translator** in the top bar to switch views. Choose source and target languages in the desktop app first. Libris bilingual HTML already carries both languages. **LIBRARY** opens the catalogue and your shelf. The page works without a web server.
 
-Use **Stacked** for pairs, **Side by side** for longer paragraphs on wide screens, or show one language. Tap a word to look it up, then choose **Save word**. **Words** opens your list. A selection marks the last reading row. Browser storage remembers that row, chapter, chapter audio position, saved vocabulary, theme and font size when available. Moving the page, changing browsers or clearing site data may reset them.
+Use **Stacked** for pairs, **Side by side** for longer paragraphs on wide screens, or show one language. Tap a word to look it up, then choose **Save word**. **Words** opens your list. Drag across text to start narration at the beginning of that paragraph. Browser storage remembers that row, chapter, chapter audio position, saved vocabulary, theme and font size when available. Moving the page, changing browsers or clearing site data may reset them.
+
+## Settings and shortcuts
+
+**Settings** is available from Translator, Library and Reader. Select Parchment, Charcoal, Sage or Midnight. To change a shortcut, select its field and press the new combination. Clear the field to remove a shortcut. **Reset shortcuts** restores the defaults. Choose **Save settings** to apply your changes and return to the same page.
+
+| Default keys | Action |
+| --- | --- |
+| `Ctrl+,` | Open settings |
+| `Ctrl+1` / `Ctrl+2` | Translator / Library |
+| `Ctrl+O` | Read a file |
+| `Space` | Play or pause |
+| `Alt+↑` / `Alt+↓` | Previous / next paragraph |
+| `Alt+←` / `Alt+→` | Previous / next chapter |
+| `Ctrl+=` / `Ctrl+-` | Increase / decrease text size |
+| `F9` | Toggle focus mode |
+| `Alt+W` | Saved words |
+
+The standalone reader stores its own settings per browser or device. It omits the Translator shortcut. Some browsers reserve key combinations, so choose an alternative if the browser responds first.
+
+## Choosing what to hear
+
+In a bilingual book, choose one language under **Listen in**. This choice is saved for that book independently of the visible columns. For example, with English selected, highlighting a Spanish paragraph starts the matching English passage. If the next chapter has only a Spanish recording, the reader offers English speech where available and otherwise reports that narration is unavailable.
+
+The bar above the playback controls shows the current passage and chapter, plus your position in the book as a percentage of all text rows. Drag the slider to move within a chapter. Use the arrows beside Play to move by paragraph. Recordings with word timings seek to the matching passage. For missing timings Libris estimates the position from the passage number and track duration. Use **Align recording** to improve that estimate.
+
+[Phone-width playback preview](images/reader-playback-phone.png)
 
 ## Opening large books
 
@@ -44,7 +70,7 @@ Libris reads the body paragraphs of both editions in order, ignoring the chapter
 
 ### Listen as you read
 
-Launch the desktop reader with [Book2Speech](https://github.com/BKris2315/book2speech) and Kokoro installed in the same Python environment as each other. Put the Book2Speech command on PATH or select it under **Pair and create → Browse** before using **Read**. Select **EN · Kokoro live**, choose a US or UK voice and press **Play**. Use **Focus** to hide the contents. Change speed or pause from the playback bar.
+Launch the desktop reader with [Book2Speech](https://github.com/BKris2315/book2speech) and Kokoro installed in the same Python environment as each other. Put the Book2Speech command on PATH or select it under **Pair and create → Browse** before using **Read**. For bilingual books set **Listen in** to English. Select **Kokoro live**, choose a US or UK voice and press **Play**. Use **Focus** to hide the contents. Change speed or pause from the playback bar.
 
 Inspired by [OpenReader](https://github.com/richardr1126/openreader), live playback generates short passages locally, preparing the next while you listen. The shared Kokoro model and selected voice download on first use and stay in the Hugging Face cache. Allow time for the initial download and CPU startup. A local worker keeps up to six audio snippets in memory and expires after 15 minutes of inactivity. Returning to Library closes the embedded voice worker. Reopen the reader to start a new session. Live playback does not save an audiobook.
 
