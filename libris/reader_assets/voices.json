@@ -1,0 +1,21 @@
+{
+  "en":{
+    "af_heart":"Heart · US","af_bella":"Bella · US","af_nicole":"Nicole · US","af_aoede":"Aoede · US",
+    "af_kore":"Kore · US","af_sarah":"Sarah · US","af_alloy":"Alloy · US","af_nova":"Nova · US",
+    "af_sky":"Sky · US","af_jessica":"Jessica · US","af_river":"River · US",
+    "am_michael":"Michael · US","am_fenrir":"Fenrir · US","am_puck":"Puck · US","am_echo":"Echo · US",
+    "am_eric":"Eric · US","am_liam":"Liam · US","am_onyx":"Onyx · US","am_santa":"Santa · US","am_adam":"Adam · US",
+    "bf_emma":"Emma · UK","bf_isabella":"Isabella · UK","bf_alice":"Alice · UK","bf_lily":"Lily · UK",
+    "bm_george":"George · UK","bm_fable":"Fable · UK","bm_lewis":"Lewis · UK","bm_daniel":"Daniel · UK"
+  },
+  "es":{"ef_dora":"Dora","em_alex":"Alex","em_santa":"Santa"},
+  "fr":{"ff_siwis":"Siwis"},
+  "hi":{"hf_alpha":"Alpha · F","hf_beta":"Beta · F","hm_omega":"Omega · M","hm_psi":"Psi · M"},
+  "it":{"if_sara":"Sara","im_nicola":"Nicola"},
+  "ja":{"jf_alpha":"Alpha · F","jf_gongitsune":"Gongitsune · F","jf_tebukuro":"Tebukuro · F","jf_nezumi":"Nezumi · F","jm_kumo":"Kumo · M"},
+  "pt":{"pf_dora":"Dora · Brazil","pm_alex":"Alex · Brazil","pm_santa":"Santa · Brazil"},
+  "zh":{
+    "zf_xiaoxiao":"Xiaoxiao · F","zf_xiaobei":"Xiaobei · F","zf_xiaoni":"Xiaoni · F","zf_xiaoyi":"Xiaoyi · F",
+    "zm_yunxi":"Yunxi · M","zm_yunjian":"Yunjian · M","zm_yunxia":"Yunxia · M","zm_yunyang":"Yunyang · M"
+  }
+}

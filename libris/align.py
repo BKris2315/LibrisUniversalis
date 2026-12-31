@@ -1,14 +1,37 @@
 """Optional local transcription for chapter recordings without word timestamps."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from . import reader
 from .timed_speech import WORD, pointers
+from .typedefs import Book, Progress
 
 
-def align(book, lang, indices, progress, model="tiny"):
+def align(
+    book: Book,
+    lang: str,
+    indices: Iterable[int],
+    progress: Progress,
+    model: str = "tiny",
+) -> Book:
+    """Add Whisper word times to existing chapter recordings.
+
+    Args:
+        book: Shelf book, changed in place.
+        lang: Language of the recordings.
+        indices: Zero-based chapters to align.
+        progress: Receives status messages.
+        model: Whisper model name. A copy of ``tiny`` on the shelf is used first.
+
+    Raises:
+        RuntimeError: If faster-whisper is not installed.
+        ValueError: If too few words match the text.
+    """
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:

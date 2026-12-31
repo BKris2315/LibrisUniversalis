@@ -1,5 +1,7 @@
 """Public catalogues, chapter pairing and optional local narration."""
 
+from __future__ import annotations
+
 import csv
 import hashlib
 import json
@@ -10,27 +12,45 @@ import subprocess
 import tempfile
 import unicodedata
 import xml.etree.ElementTree as ET
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from . import books, models, reader
 from .core import Job
+from .live import VOICES, accent, default_voice, interpreter
+from .typedefs import Book, CatalogEntry, Chapter, Cue, Progress, Row
 
 PG = "https://www.gutenberg.org"
 LV = "https://librivox.org"
 CACHE = reader.LIBRARY / "sources"
 
 
-def request(url):
+def request(url: str) -> Any:
+    """Open a catalogue address with a generic client name."""
     return urlopen(
         Request(url, headers={"User-Agent": "LibrisUniversalis/0.2 (desktop reader)"}),
         timeout=45,
     )
 
 
-def download(url, path, refresh=False, checksum=None):
+def download(
+    url: str, path: Path, refresh: bool = False, checksum: str | None = None
+) -> Path:
+    """Download a file once and return its local path.
+
+    Args:
+        url: Source address.
+        path: Destination. An existing file is reused.
+        refresh: Fetch a new copy even if the file exists.
+        checksum: Expected SHA-512 digest.
+
+    Raises:
+        ValueError: If the download is incomplete or the checksum differs.
+    """
     if not path.exists() or refresh:
         path.parent.mkdir(parents=True, exist_ok=True)
         with (
@@ -56,7 +76,8 @@ def download(url, path, refresh=False, checksum=None):
     return path
 
 
-def fold(text):
+def fold(text: str) -> str:
+    """Lower the case and strip accents for comparison."""
     return "".join(
         c
         for c in unicodedata.normalize("NFKD", text.casefold())
@@ -64,7 +85,8 @@ def fold(text):
     )
 
 
-def tokens(text):
+def tokens(text: str) -> set[str]:
+    """Return the distinctive words of a title or name."""
     return {
         w
         for w in re.findall(r"[^\W_]+", fold(text))
@@ -93,17 +115,21 @@ def tokens(text):
     }
 
 
-def score(title, candidate):
+def score(title: str, candidate: str) -> float:
+    """Rate the overlap of two titles from 0 to 1."""
     a, b = tokens(title), tokens(candidate)
     return len(a & b) / max(1, len(a | b))
 
 
-def related(catalogue, lang, entry):
+def related(
+    catalogue: Sequence[CatalogEntry], lang: str, entry: CatalogEntry
+) -> list[CatalogEntry]:
+    """List books by the same author, most similar first."""
     surname = entry[2].split(",")[0].strip()
     candidates = matches(catalogue, lang, "", surname)
     subjects = set(entry[5].split("; ")) - {""}
 
-    def rank(x):
+    def rank(x: CatalogEntry) -> tuple[bool, float]:
         shared = subjects.intersection(x[5].split("; "))
         return (
             x[0] == entry[0],
@@ -113,7 +139,8 @@ def related(catalogue, lang, entry):
     return sorted(candidates, key=rank, reverse=True)
 
 
-def recording_score(item, title, number):
+def recording_score(item: dict[str, Any], title: str, number: str) -> float:
+    """Rate a LibriVox project. An exact Gutenberg source link scores 2."""
     if number and re.search(
         r"/(?:ebooks|etext|epub)/" + re.escape(number) + r"(?:/|$|[?#])",
         item.get("url_text_source") or "",
@@ -122,7 +149,8 @@ def recording_score(item, title, number):
     return score(title, item["title"])
 
 
-def gutenberg(refresh=False):
+def gutenberg(refresh: bool = False) -> list[CatalogEntry]:
+    """Load the Gutenberg catalogue, downloading it on first use."""
     path = download(PG + "/cache/epub/feeds/pg_catalog.csv", CACHE / "pg.csv", refresh)
     with path.open(encoding="utf-8-sig", newline="") as f:
         return [
@@ -139,7 +167,10 @@ def gutenberg(refresh=False):
         ]
 
 
-def matches(catalogue, lang, query, author=""):
+def matches(
+    catalogue: Sequence[CatalogEntry], lang: str, query: str, author: str = ""
+) -> list[CatalogEntry]:
+    """Filter the catalogue by language, title words or number, and surname."""
     words = re.findall(r"[^\W_]+", fold(query))
     surname = fold(author)
     return [
@@ -151,7 +182,8 @@ def matches(catalogue, lang, query, author=""):
     ]
 
 
-def edition(entry, lang, target):
+def edition(entry: CatalogEntry, lang: str, target: str) -> Book:
+    """Download a Gutenberg EPUB and read it as a shelf book."""
     number, title, authors, *_ = entry
     path = download(f"{PG}/ebooks/{number}.epub3.images", CACHE / f"{number}.epub")
     book = reader.load_book(path, lang, target, reader.LIBRARY)
@@ -159,7 +191,8 @@ def edition(entry, lang, target):
     return book
 
 
-def recordings(query, author=False):
+def recordings(query: str, author: bool = False) -> list[dict[str, Any]]:
+    """Search LibriVox projects by title or author."""
     params = {"author" if author else "title": query, "format": "json", "limit": 500}
     try:
         with request(LV + "/api/feed/audiobooks?" + urlencode(params)) as f:
@@ -171,7 +204,8 @@ def recordings(query, author=False):
     return data["books"]
 
 
-def tracks(number):
+def tracks(number: str | int) -> list[tuple[str | None, str]]:
+    """Return the title and address of each track in a LibriVox project."""
     with request(f"{LV}/rss/{int(number)}") as f:
         root = ET.parse(f)
     result = []
@@ -189,7 +223,13 @@ def tracks(number):
     return result
 
 
-def attach_recording(book, lang, mapping, progress):
+def attach_recording(
+    book: Book,
+    lang: str,
+    mapping: Sequence[tuple[int, tuple[str | None, str]]],
+    progress: Progress,
+) -> Book:
+    """Download tracks and attach them to the given chapters."""
     if lang not in book["langs"]:
         raise ValueError("Select an edition in this language first.")
     for i, (chapter_index, (_, url)) in enumerate(mapping, 1):
@@ -202,7 +242,8 @@ def attach_recording(book, lang, mapping, progress):
     return book
 
 
-def paragraphs(c):
+def paragraphs(c: Chapter) -> list[str]:
+    """Join the rows of a single-language chapter into paragraphs."""
     result = []
     for text, _, start, *_ in c["rows"]:
         if start or not result:
@@ -212,14 +253,24 @@ def paragraphs(c):
     return result
 
 
-def remap_times(chapter, rows, index, language):
+def remap_times(
+    chapter: Chapter, rows: Sequence[Row], index: int, language: str
+) -> list[Cue]:
+    """Move word times from the original rows to newly grouped rows.
+
+    Args:
+        chapter: Chapter the times belong to.
+        rows: New rows holding the same words.
+        index: Column of this language in the new rows.
+        language: Language of the recording.
+    """
     from .timed_speech import WORD
 
     cues = chapter.get("timings", {}).get(language, [])
     if not cues:
         return []
 
-    def positions(lines, column):
+    def positions(lines: Sequence[Row], column: int) -> list[tuple[int, int]]:
         return [
             (i, j)
             for i, row in enumerate(lines)
@@ -232,10 +283,12 @@ def remap_times(chapter, rows, index, language):
     ]
 
 
-def story_range(left, right):
+def story_range(
+    left: Sequence[Chapter], right: Sequence[Chapter]
+) -> tuple[int, int, int]:
     """Suggest zero-based starts and a count, leaving manual overrides available."""
 
-    def prologue(chapters):
+    def prologue(chapters: Sequence[Chapter]) -> int | None:
         return next(
             (
                 i
@@ -249,7 +302,7 @@ def story_range(left, right):
     if i is None or j is None:
         return 0, 0, min(len(left), len(right))
 
-    def length(chapters, start):
+    def length(chapters: Sequence[Chapter], start: int) -> int:
         for k, c in enumerate(chapters[start + 1 :], 1):
             if re.match(
                 r"^(glossary|contents|table of contents|tartalomjegyzek|szoszedet|acknowledgments|about the author)\b",
@@ -261,7 +314,8 @@ def story_range(left, right):
     return i, j, min(length(left, i), length(right, j))
 
 
-def _passages(book):
+def _passages(book: Book) -> list[str]:
+    """Return the text of a whole book in stretches of limited length."""
     # Bound even an entire book pasted into one paragraph. Keep short paragraphs intact.
     result = []
     for chapter in book["chapters"]:
@@ -278,7 +332,9 @@ def _passages(book):
     return result
 
 
-def continuous(a, b, semantic=False, progress=lambda message: None):
+def continuous(
+    a: Book, b: Book, semantic: bool = False, progress: Progress = lambda message: None
+) -> Book:
     """Match overlapping windows of text independently of source chapter boundaries."""
     from bisect import bisect_left
     from itertools import accumulate
@@ -302,14 +358,14 @@ def continuous(a, b, semantic=False, progress=lambda message: None):
     while i < len(left) and j < len(right):
         progress(f"Matching text · {100 * (i + j) // (len(left) + len(right))}%")
 
-        def fraction(offset, lengths):
+        def fraction(offset: int, lengths: Sequence[int]) -> float:
             return (
                 lengths[min(offset + 96, len(lengths) - 1)] - lengths[offset]
             ) / max(1, lengths[-1] - lengths[offset])
 
         share = min(fraction(i, x), fraction(j, y))
 
-        def window(offset, side, lengths):
+        def window(offset: int, side: list[str], lengths: Sequence[int]) -> list[str]:
             if share >= 1:
                 return side[offset:]
             end = bisect_left(
@@ -321,11 +377,11 @@ def continuous(a, b, semantic=False, progress=lambda message: None):
 
         # Avoid exhausting one side before the other, even for extreme layouts.
         if min(len(left) - i, len(right) - j) == 1:
-            l, r = left[i:], right[j:]
+            x_part, y_part = left[i:], right[j:]
         else:
-            l, r = window(i, left, x), window(j, right, y)
+            x_part, y_part = window(i, left, x), window(j, right, y)
 
-        def pack(items, limit):
+        def pack(items: list[str], limit: int) -> list[str]:
             if len(items) <= limit:
                 return items
             stride = math.ceil(len(items) / limit)
@@ -333,8 +389,10 @@ def continuous(a, b, semantic=False, progress=lambda message: None):
                 "\n\n".join(items[k : k + stride]) for k in range(0, len(items), stride)
             ]
 
-        l, r = pack(l, 3 * len(r)), pack(r, 3 * len(l))
-        rows = align(l, r, encoder.similarities(l, r) if encoder else None)
+        x_part, y_part = pack(x_part, 3 * len(y_part)), pack(y_part, 3 * len(x_part))
+        rows = align(
+            x_part, y_part, encoder.similarities(x_part, y_part) if encoder else None
+        )
         if share < 1 and min(len(left) - i, len(right) - j) > 1:
             rows = rows[: max(1, len(rows) * 2 // 3)]
         i += sum(row[0].count("\n\n") + 1 for row in rows)
@@ -353,7 +411,26 @@ def continuous(a, b, semantic=False, progress=lambda message: None):
     }
 
 
-def pair(a, b, mapping, semantic=False, progress=lambda message: None):
+def pair(
+    a: Book,
+    b: Book,
+    mapping: Sequence[tuple[int, Chapter]] | None,
+    semantic: bool = False,
+    progress: Progress = lambda message: None,
+) -> Book:
+    """Combine two single-language editions into a bilingual book.
+
+    Args:
+        a: First edition.
+        b: Second edition, in another language.
+        mapping: Chapter index in ``a`` with the matching chapter of ``b``.
+            Pass None to ignore chapters and match the continuous text.
+        semantic: Compare meaning as well as paragraph length.
+        progress: Receives status messages.
+
+    Raises:
+        ValueError: If the languages or paragraph counts do not fit.
+    """
     if mapping is None:
         return continuous(a, b, semantic, progress)
     if len(a["langs"]) != 1 or len(b["langs"]) != 1 or a["langs"] == b["langs"]:
@@ -409,7 +486,15 @@ def pair(a, b, mapping, semantic=False, progress=lambda message: None):
     }
 
 
-def translate(book, target, model, device, weights, progress):
+def translate(
+    book: Book,
+    target: str,
+    model: str,
+    device: str,
+    weights: Path | None,
+    progress: Progress,
+) -> Book:
+    """Translate a single-language shelf book in place."""
     source = book["langs"][0].split("-")[0]
     if len(book["langs"]) != 1 or source == target:
         raise ValueError(
@@ -443,10 +528,17 @@ def translate(book, target, model, device, weights, progress):
     return book
 
 
-def timed_chapter(chapter, side, voice, program, folder, progress):
+def timed_chapter(
+    chapter: Chapter,
+    side: int,
+    lang: str,
+    voice: str,
+    program: str,
+    folder: Path,
+    progress: Progress,
+) -> None:
     """Invoke the Book2Speech installation without loading torch in the GUI."""
     lines = [row[side] for row in chapter["rows"]]
-    voice = voice or "af_heart"
     key = hashlib.sha256(json.dumps([lines, voice, "timed-en-v1"]).encode()).hexdigest()
     output = folder / key
     output.mkdir(exist_ok=True)
@@ -455,8 +547,6 @@ def timed_chapter(chapter, side, voice, program, folder, progress):
     if not target.is_file() or not cues.is_file():
         source = output / "lines.json"
         source.write_text(json.dumps(lines, ensure_ascii=False), encoding="utf-8")
-        from .live import interpreter
-
         python = interpreter(program)
         if not python:
             raise ValueError(
@@ -468,6 +558,7 @@ def timed_chapter(chapter, side, voice, program, folder, progress):
             str(source),
             str(target),
             voice,
+            accent(lang, voice),
         ]
         log = output / "speech.log"
         with (
@@ -487,11 +578,30 @@ def timed_chapter(chapter, side, voice, program, folder, progress):
                 raise RuntimeError(
                     f"Timed Kokoro failed. Check the Book2Speech Python environment and {log}"
                 )
-    chapter["audio"]["en"] = target.as_uri()
-    chapter.setdefault("timings", {})["en"] = json.loads(cues.read_bytes())
+    chapter["audio"][lang] = target.as_uri()
+    chapter.setdefault("timings", {})[lang] = json.loads(cues.read_bytes())
 
 
-def generate(book, lang, program, engine, voice, progress, selected=None):
+def generate(
+    book: Book,
+    lang: str,
+    program: str,
+    engine: str,
+    voice: str,
+    progress: Progress,
+    selected: Collection[int] | None = None,
+) -> Book:
+    """Narrate chapters with Book2Speech and attach the recordings.
+
+    Args:
+        book: Shelf book, changed in place.
+        lang: Language to read aloud.
+        program: Book2Speech command. Empty searches PATH.
+        engine: ``timed`` for Kokoro with word times, ``kokoro`` or ``omnivoice``.
+        voice: Kokoro voice ID or OmniVoice style. Empty uses the default.
+        progress: Receives status messages.
+        selected: Zero-based chapters to narrate. None means all.
+    """
     if lang not in book["langs"]:
         raise ValueError("Add the text in this language first.")
     if not program and not shutil.which("book2speech"):
@@ -499,19 +609,11 @@ def generate(book, lang, program, engine, voice, progress, selected=None):
             "Book2Speech CLI not found. Use Browse to choose the book2speech executable."
         )
     side = book["langs"].index(lang)
-    if engine == "timed" and lang != "en":
-        raise ValueError("Timed Kokoro currently requires English text.")
-    if engine == "kokoro" and lang not in (
-        "en",
-        "es",
-        "fr",
-        "hi",
-        "it",
-        "ja",
-        "pt",
-        "zh",
-    ):
+    if engine in ("timed", "kokoro") and lang not in VOICES:
         raise ValueError("Choose OmniVoice for this language.")
+    if engine == "kokoro" and lang != "en" and not voice:
+        # Book2Speech would fall back to its English voice.
+        voice = default_voice(lang)
     folder = reader.LIBRARY / "narration"
     folder.mkdir(parents=True, exist_ok=True)
     for i, c in enumerate(book["chapters"], 1):
@@ -525,7 +627,8 @@ def generate(book, lang, program, engine, voice, progress, selected=None):
             timed_chapter(
                 c,
                 side,
-                voice,
+                lang,
+                voice or default_voice(lang),
                 program,
                 folder,
                 lambda msg: progress(f"Chapter {i} · {msg}"),
@@ -557,21 +660,7 @@ def generate(book, lang, program, engine, voice, progress, selected=None):
                 "450",
             ]
             if engine == "kokoro":
-                cmd.extend(
-                    [
-                        "--lang-code",
-                        {
-                            "en": "b" if voice.startswith("b") else "a",
-                            "es": "e",
-                            "fr": "f",
-                            "hi": "h",
-                            "it": "i",
-                            "ja": "j",
-                            "pt": "p",
-                            "zh": "z",
-                        }[lang],
-                    ]
-                )
+                cmd.extend(["--lang-code", accent(lang, voice)])
                 if voice:
                     cmd.extend(["--voice", voice])
             elif voice:
@@ -603,7 +692,8 @@ def generate(book, lang, program, engine, voice, progress, selected=None):
     return book
 
 
-def freedict(source, target):
+def freedict(source: str, target: str) -> Path:
+    """Download the FreeDict source archive for a language direction."""
     name = "-".join(models.LANGUAGES[x][1][:3] for x in (source, target))
     with request("https://freedict.org/freedict-database.json") as f:
         db = json.load(f)
@@ -628,7 +718,8 @@ def freedict(source, target):
     )
 
 
-def wordlist(path):
+def wordlist(path: Path) -> dict[str, list[str]]:
+    """Read a JSON, MyThes or FreeDict word list."""
     if path.suffix == ".json":
         entries = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(entries, dict):
@@ -665,10 +756,14 @@ def wordlist(path):
 GROUPS = [(1, 1), (1, 2), (2, 1), (1, 3), (3, 1)]
 
 
-def align(a, b, similarities=None):
+def align(
+    a: Sequence[str],
+    b: Sequence[str],
+    similarities: Mapping[tuple[int, int], Any] | None = None,
+) -> list[Row]:
     """Minimum-cost monotonic paragraph groups, retaining every paragraph."""
     ratio = sum(map(len, b)) / sum(map(len, a))
-    costs = {(0, 0): 0}
+    costs: dict[tuple[int, int], float] = {(0, 0): 0}
     steps = {}
     for i in range(1, len(a) + 1):
         for j in range(1, len(b) + 1):

@@ -7,36 +7,55 @@ if (sessionMatch && location.protocol==="file:") {
   endpoint={url:"http://127.0.0.1:"+sessionMatch[1]+"/speak",key:sessionMatch[2]};
   history.replaceState(null,"",location.href.split("&live=")[0]);
 }
-const presets={af_heart:"Heart · US",af_bella:"Bella · US",af_sarah:"Sarah · US",
-  am_michael:"Michael · US",am_adam:"Adam · US",bf_emma:"Emma · UK",bm_george:"George · UK"};
+// Passages kept ready beyond the current one, about three minutes of speech.
+// The worker also stores every passage on disk, so replaying costs nothing.
+const AHEAD=10;
+const voices=JSON.parse($("#voicesData").textContent);
+const baseLang=code=>code.split("-")[0];
+const liveVoices=code=>Object.hasOwn(voices,baseLang(code)) ? voices[baseLang(code)] : null;
+state.presets??=state.preset ? {en:state.preset} : {};
+// A paused reader sends nothing else. Without this the worker would expire.
+if(endpoint) setInterval(()=>{
+  fetch(endpoint.url.replace(/speak$/,"ping"),{method:"POST",
+    headers:{"X-Libris-Key":endpoint.key}}).catch(()=>{});
+},300000);
 function liveControls() {
   const live=$("#voice").value.startsWith("live:");
-  $("#preset").hidden=!live;
-  if(live) {
-    $("#speak").disabled=false;
-    $("#status").textContent="Kokoro · loads on first play";
-    $("#speak").textContent="▶ Play";
-  }
+  const preset=$("#preset");
+  preset.hidden=!live;
+  if(!live)return;
+  const lang=baseLang(book.langs[+$("#voice").value.split(":")[1]]);
+  const choices=liveVoices(lang);
+  preset.replaceChildren(...Object.entries(choices).map(([id,name])=>new Option(name,id)));
+  if(Object.hasOwn(choices,state.presets[lang]))preset.value=state.presets[lang];
+  $("#speak").disabled=false;
+  $("#status").textContent="Kokoro · loads on first play";
+  $("#speak").textContent="▶ Play";
 }
-function passages(side,start) {
+// Split rows into passages for the worker. The first is short so speech starts
+// quickly, and the next ones grow gradually so each is ready before the last one
+// ends. Chinese and Japanese characters each take longer to say.
+function passages(side,start,rows=chapter.rows) {
   const blocks=[];
+  const base=["ja","zh"].includes(baseLang(book.langs[side])) ? 0.35 : 1;
+  const size=full=>base*full*Math.min(1,(blocks.length+2)/6);
   let current={text:"",map:[]};
   function flush() {
     if(current.map.length) blocks.push(current);
     current={text:"",map:[]};
   }
-  for(let i=start;i<chapter.rows.length;i++) {
-    const line=chapter.rows[i][side];
+  for(let i=start;i<rows.length;i++) {
+    const line=rows[i][side];
     const matches=[...line.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu)];
     for(let n=0;n<matches.length;n++) {
       const part=line.slice(n===0?0:matches[n].index,matches[n+1]?.index);
-      const limit=blocks.length?360:155;
+      const limit=size(360);
       if(current.text.length+part.length>limit) flush();
       current.text+=part.slice(0,490);
       current.map.push([i,n]);
     }
     current.text+=" ";
-    if(current.text.length>(blocks.length?210:65)) flush();
+    if(current.text.length>size(210)) flush();
   }
   flush();
   return blocks;
@@ -53,20 +72,66 @@ function stopLive() {
   $("#status").textContent="";
 }
 async function requestPassage(job,block) {
-  try {
-    const response=await fetch(endpoint.url,{method:"POST",signal:job.controller.signal,
-      headers:{"Content-Type":"application/json","X-Libris-Key":endpoint.key},
-      body:JSON.stringify({voice:job.voice,text:block.text.trim()})});
-    const result=await response.json();
-    if(!response.ok) throw Error(result.error||"Unable to load voice");
-    return result;
-  } catch(error) {return {error:error.message};}
+  let failure;
+  for(let attempt=0;attempt<2;attempt++) {
+    try {
+      const response=await fetch(endpoint.url,{method:"POST",signal:job.controller.signal,
+        headers:{"Content-Type":"application/json","X-Libris-Key":endpoint.key},
+        body:JSON.stringify({voice:job.voice,text:block.text.trim()})});
+      const result=await response.json();
+      if(!response.ok) throw Error(result.error||"Unable to load voice");
+      return result;
+    } catch(error) {
+      failure=error.message;
+      if(job.controller.signal.aborted)break;
+      await new Promise(done=>setTimeout(done,400));
+    }
+  }
+  return {error:failure};
 }
-async function playBlock(job,index,promise) {
+// The next chapter with something to read aloud, if any.
+function nextChapter(side) {
+  for(let index=position.chapter+1;index<book.chapters.length;index++) {
+    const blocks=passages(side,0,book.chapters[index].rows);
+    if(blocks.length)return {index,blocks};
+  }
+  return null;
+}
+// Request passages one after another until enough of them are waiting. The
+// worker speaks one at a time, so parallel requests would only delay a seek.
+async function fill(job) {
+  if(job.filling)return;
+  job.filling=true;
+  while(liveJob===job) {
+    let i=job.index;
+    while(job.ready[i])i++;
+    if(i>=job.queue.length || i>job.index+AHEAD)break;
+    job.ready[i]=requestPassage(job,job.queue[i]);
+    const result=await job.ready[i];
+    if(result.error) {
+      // Try again on arrival. An error ahead must not interrupt this passage.
+      if(i!==job.index)delete job.ready[i];
+      break;
+    }
+  }
+  job.filling=false;
+}
+async function playBlock(job,index) {
   if(liveJob!==job)return;
+  delete job.ready[index-1];
+  job.index=index;
+  job.waiting=true;
+  const prepared=!!job.ready[index];
+  fill(job);
   $("#status").textContent="Preparing speech…";
-  const result=await promise;
+  let result=await job.ready[index];
+  if(result.error && prepared && liveJob===job) {
+    // It failed while this was still ahead, so it deserves a fresh attempt.
+    result=await requestPassage(job,job.blocks[index]);
+    if(!result.error)fill(job);
+  }
   if(liveJob!==job)return;
+  job.waiting=false;
   if(result.error) {
     stopLive();
     $("#status").textContent=result.error==="Failed to fetch"?"Reopen the desktop reader to reconnect Kokoro.":result.error;
@@ -74,8 +139,6 @@ async function playBlock(job,index,promise) {
   }
   const player=job.player;
   const block=job.blocks[index];
-  const next=job.blocks[index+1];
-  const buffered=next && requestPassage(job,next);
   let cursor=-1;
   function follow() {
     if(liveJob!==job)return;
@@ -90,8 +153,13 @@ async function playBlock(job,index,promise) {
   player.onended=()=>{
     cancelAnimationFrame(job.frame);
     clearWord();
-    if(next)playBlock(job,index+1,buffered);
-    else stopLive();
+    if(index+1<job.blocks.length)playBlock(job,index+1);
+    else if(job.next) {
+      // Its opening passages are already in the worker's cache.
+      position.engine="live:"+job.side;
+      openChapter(job.next.index);
+      toggleLive();
+    } else stopLive();
   };
   player.src="data:audio/wav;base64,"+result.audio;
   player.playbackRate=Number($("#rate").value);
@@ -108,7 +176,7 @@ async function playBlock(job,index,promise) {
 function toggleLive() {
   if(liveJob) {
     const player=liveJob.player;
-    if(!player.src){stopLive();return;}
+    if(liveJob.waiting){stopLive();return;}
     if(player.paused) {player.play();$("#speak").textContent="Ⅱ Pause";}
     else {player.pause();$("#speak").textContent="▶ Resume";}
     return;
@@ -116,15 +184,16 @@ function toggleLive() {
   const side=Number($("#voice").value.split(":")[1]);
   const blocks=passages(side,position.row);
   if(!blocks.length)return;
-  liveJob={side,voice:$("#preset").value,blocks,player:new Audio(),controller:new AbortController()};
+  const next=nextChapter(side);
+  liveJob={side,voice:$("#preset").value,blocks,next,index:0,ready:[],filling:false,waiting:true,
+    queue:blocks.concat(next ? next.blocks.slice(0,3) : []),
+    player:new Audio(),controller:new AbortController()};
   $("#speak").textContent="Cancel";
-  playBlock(liveJob,0,requestPassage(liveJob,blocks[0]));
+  playBlock(liveJob,0);
 }
-for(const [id,name] of Object.entries(presets)) $("#preset").add(new Option(name,id));
-$("#preset").value=state.preset||"af_heart";
 $("#preset").onchange=()=>{
-  stop();liveControls();
-  state.preset=$("#preset").value;persist();
+  state.presets[baseLang(position.spoken)]=$("#preset").value;
+  stop();liveControls();persist();
 };
 $("#rate").value=state.rate||"1";
 $("#rate").onchange=()=>{

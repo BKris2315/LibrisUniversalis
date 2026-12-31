@@ -13,7 +13,7 @@ function narrationOptions() {
   const available=book.langs;
   if (!available.includes(position.spoken)) {
     const recorded=available.find(l=>chapter.audio[l]);
-    const live=endpoint && available.find(l=>l.split("-")[0]==="en");
+    const live=endpoint && (available.find(l=>baseLang(l)==="en") || available.find(liveVoices));
     position.spoken=chapter.rows[0][3] ? available[0] : recorded || live || available[0];
   }
   language.replaceChildren(...available.map(l=>new Option(languageName(l),l)));
@@ -23,7 +23,7 @@ function narrationOptions() {
   source.replaceChildren();
   if (side===0 && chapter.rows[0][3]) source.add(new Option("Synced audio","sync"));
   if (chapter.audio[position.spoken]) source.add(new Option("Recording",position.spoken));
-  if (endpoint && position.spoken.split("-")[0]==="en") source.add(new Option("Kokoro live","live:"+side));
+  if (endpoint && liveVoices(position.spoken)) source.add(new Option("Kokoro live","live:"+side));
   if (synth) source.add(new Option("Device voice","tts:"+side));
   if ([...source.options].some(o=>o.value===position.engine)) source.value=position.engine;
   source.hidden=!source.options.length;
@@ -64,7 +64,7 @@ function progressAt(i,preview=false) {
 }
 function playing() {
   return !audio.paused || (speaking && !synth.paused) ||
-    (liveJob && (!liveJob.player.src || !liveJob.player.paused));
+    (liveJob && (liveJob.waiting || !liveJob.player.paused));
 }
 function jump(i,play,follow=true) {
   i=Math.max(0,Math.min(i,chapter.rows.length-1));

@@ -1,11 +1,16 @@
 """Look up existing editions before choosing a translation model."""
 
+from __future__ import annotations
+
 import json
 import re
+from collections.abc import Sequence
+from typing import Any
 from urllib.parse import urlencode
 
 from . import catalog
 from .models import LANGUAGES
+from .typedefs import CatalogEntry
 
 # Open Library's language filter uses bibliographic MARC codes.
 MARC = {
@@ -19,12 +24,15 @@ MARC = {
 }
 
 
-def author_name(author):
+def author_name(author: str) -> str:
+    """Return the first author without dates or punctuation."""
     name = author.split(";")[0]
     return " ".join(re.findall(r"[^\W\d_]+", name, flags=re.UNICODE))
 
 
-def find(title, author, lang, entries):
+def find(
+    title: str, author: str, lang: str, entries: Sequence[CatalogEntry]
+) -> tuple[list[dict[str, Any]], str]:
     """Offer direct downloads only where a provider publishes the file."""
     if not title.strip() and not author.strip():
         raise ValueError("Enter a title or an author.")

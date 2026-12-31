@@ -1,8 +1,11 @@
 """Extract ordered paragraphs and heading levels from book files."""
 
+from __future__ import annotations
+
 import re
 import shutil
 import subprocess
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,7 +20,8 @@ CALIBRE_OUTPUTS = ("pdf", "mobi", "azw3")
 OUTPUTS = ["epub", "html", "txt", "docx", "rtf", *CALIBRE_OUTPUTS]
 
 
-def converter(name):
+def converter(name: str) -> str:
+    """Return the path of Pandoc or an installed Calibre tool."""
     if name == "pandoc":
         import pypandoc
 
@@ -28,7 +32,12 @@ def converter(name):
     raise RuntimeError(f"Install Calibre and put {name} on PATH for this format.")
 
 
-def run(args, data=None):
+def run(args: Sequence[str | Path], data: bytes | None = None) -> bytes:
+    """Run a converter and return its output.
+
+    Raises:
+        RuntimeError: With the end of the error output if the command fails.
+    """
     process = subprocess.run(args, input=data, capture_output=True, check=False)
     if process.returncode:
         raise RuntimeError(
@@ -43,11 +52,14 @@ HEADINGS = {f"h{level}": level for level in range(1, 7)}
 
 @dataclass(frozen=True)
 class Metadata:
+    """Title and author of a book."""
+
     title: str
     author: str = ""
 
 
-def metadata(path):
+def metadata(path: Path) -> Metadata:
+    """Read title and author from an EPUB, or use the file name."""
     if path.suffix.lower() == ".epub":
         with ZipFile(path) as archive:
             for name in archive.namelist():
@@ -64,7 +76,7 @@ def metadata(path):
     return Metadata(path.stem)
 
 
-def pdf_blocks(pages):
+def pdf_blocks(pages: Iterable[str]) -> Iterator[tuple[str, int]]:
     """Recognize chapter headings at page starts and rejoin wrapped lines."""
     pending = []
     for page in pages:
@@ -105,7 +117,8 @@ def pdf_blocks(pages):
         yield " ".join(pending), 0
 
 
-def pdf_pages(path):
+def pdf_pages(path: Path) -> Iterator[str]:
+    """Yield the text of each page, preferring Poppler over pypdf."""
     # Poppler extracts the entire document in one native pass.
     if tool := shutil.which("pdftotext"):
         try:
@@ -128,7 +141,8 @@ def pdf_pages(path):
             yield text if text.strip() else page.extract_text()
 
 
-def _blocks(path):
+def _blocks(path: Path) -> Iterator[tuple[str, int]]:
+    """Yield text blocks with their heading level, 0 for body text."""
     fmt = path.suffix.lower()[1:]
     if fmt not in INPUTS:
         raise ValueError(f"Unsupported input. Choose from {', '.join(INPUTS)}")
@@ -189,16 +203,20 @@ def _blocks(path):
 
 @dataclass(frozen=True)
 class Paragraph:
+    """Sentences of one paragraph and its heading level, 0 for body text."""
+
     sentences: tuple[str, ...]
     heading: int = 0
 
 
-def paragraphs(path):
+def paragraphs(path: Path) -> Iterator[str]:
+    """Yield the text blocks of a book without heading levels."""
     for text, _ in _blocks(path):
         yield text
 
 
-def _sentences(text, splitter):
+def _sentences(text: str, splitter: pysbd.Segmenter) -> Iterator[str]:
+    """Split a paragraph, including the contents of long quotations."""
     for part in splitter.segment(text):
         sentence = part.strip()
         if not sentence:
@@ -223,12 +241,14 @@ def _sentences(text, splitter):
         yield sentence
 
 
-def sentence_splitter(source):
+def sentence_splitter(source: str) -> pysbd.Segmenter:
+    """Return a splitter for a language, using English rules as a fallback."""
     lang = source if source in pysbd.languages.LANGUAGE_CODES else "en"
     return pysbd.Segmenter(language=lang, clean=False)
 
 
-def read_book(path, source):
+def read_book(path: Path, source: str) -> Iterator[Paragraph]:
+    """Yield the paragraphs of a book split into sentences."""
     splitter = sentence_splitter(source)
     for text, heading in _blocks(path):
         line = " ".join(text.split())
@@ -238,6 +258,7 @@ def read_book(path, source):
                 yield Paragraph(sentences, heading)
 
 
-def sentences(path, source):
+def sentences(path: Path, source: str) -> Iterator[str]:
+    """Yield every sentence of a book in order."""
     for paragraph in read_book(path, source):
         yield from paragraph.sentences

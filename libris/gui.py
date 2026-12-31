@@ -1,11 +1,18 @@
+"""Desktop window with the translator and embedded reader."""
+
+from __future__ import annotations
+
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
-from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QCloseEvent, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -41,14 +48,17 @@ from .theme import BookMark, stylesheet
 
 
 class Worker(QThread):
+    """Run a translation outside the interface thread."""
+
     update = Signal(int, int, str)
 
-    def __init__(self, job):
+    def __init__(self, job: Job) -> None:
         super().__init__()
         self.job = job
         self.error = None
 
-    def run(self):
+    def run(self) -> None:
+        """Translate in a separate process and keep the paths or the error."""
         try:
             self.paths = jobs.run(
                 jobs.Work(convert, self.job, report=True),
@@ -59,7 +69,8 @@ class Worker(QThread):
             self.error = str(error) or type(error).__name__
 
 
-def menu(items, default=None):
+def menu(items: dict[str, str], default: str | None = None) -> QComboBox:
+    """Build a drop-down from values and their labels."""
     combo = QComboBox()
     for key, label in items.items():
         combo.addItem(label, key)
@@ -68,13 +79,15 @@ def menu(items, default=None):
     return combo
 
 
-def label(text, style="label"):
+def label(text: str, style: str = "label") -> QLabel:
+    """Build a label that the stylesheet can address by name."""
     widget = QLabel(text)
     widget.setObjectName(style)
     return widget
 
 
-def panel(parent, number, title):
+def panel(parent: QBoxLayout, number: str, title: str) -> QVBoxLayout:
+    """Add a numbered frame and return its layout."""
     box = QFrame()
     box.setObjectName("panel")
     layout = QVBoxLayout(box)
@@ -90,7 +103,9 @@ def panel(parent, number, title):
 
 
 class Window(QWidget):
-    def __init__(self, settings=None):
+    """Main window with the translator, library, reader and settings."""
+
+    def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
         self.settings = (
             settings
@@ -175,14 +190,16 @@ class Window(QWidget):
         grid.setVerticalSpacing(12)
         files.addLayout(grid)
 
-        def field(layout, row, title, hint, file=False):
+        def field(
+            layout: QGridLayout, row: int, title: str, hint: str, file: bool = False
+        ) -> Any:
             entry = QLineEdit()
             entry.setAccessibleName(title)
             entry.setPlaceholderText(hint)
             button = QPushButton("BROWSE")
             button.setAccessibleName(f"Browse {title.lower()}")
 
-            def browse():
+            def browse() -> None:
                 if file:
                     filters = (
                         "Books ("
@@ -327,7 +344,8 @@ class Window(QWidget):
         screen = self.screen().availableGeometry()
         self.resize(min(1000, screen.width() - 40), min(848, screen.height() - 70))
 
-    def update_nav(self):
+    def update_nav(self) -> None:
+        """Highlight the current page and limit shortcuts to where they apply."""
         for name, button in self.nav.items():
             button.setChecked(
                 name
@@ -345,7 +363,8 @@ class Window(QWidget):
                 and (name in self.nav or self.pages.currentIndex() == 2)
             )
 
-    def install_keys(self):
+    def install_keys(self) -> None:
+        """Bind the shortcuts chosen in the settings."""
         for shortcut in getattr(self, "shortcuts", {}).values():
             shortcut.setEnabled(False)
             shortcut.deleteLater()
@@ -364,7 +383,8 @@ class Window(QWidget):
             self.shortcuts[name] = shortcut
         self.update_nav()
 
-    def eventFilter(self, watched, event):
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """Apply shortcuts that the embedded browser would keep for itself."""
         # Chromium accepts ShortcutOverride for some keys, including Space.
         if (
             event.type() == QEvent.Type.KeyPress
@@ -378,13 +398,15 @@ class Window(QWidget):
                 return True
         return False
 
-    def close_settings(self):
+    def close_settings(self) -> None:
+        """Return from the settings to the previous page."""
         self.stack.setCurrentIndex(0)
         self.update_nav()
         if self.pages.currentIndex() == 2:
             self.web.setFocus()
 
-    def command(self, name):
+    def command(self, name: str) -> None:
+        """Run a shortcut or navigation action."""
         if name == "settings":
             if self.stack.currentIndex():
                 self.close_settings()
@@ -405,10 +427,12 @@ class Window(QWidget):
             )
         self.update_nav()
 
-    def show_translator(self):
+    def show_translator(self) -> None:
+        """Switch to the translator."""
         self.pages.setCurrentIndex(0)
 
-    def open_reader(self, choose=False):
+    def open_reader(self, choose: bool = False) -> None:
+        """Show the library, optionally importing a file to read."""
         from .library import Library
         from .reader import prepare
 
@@ -444,7 +468,16 @@ class Window(QWidget):
                 self.show_reader,
             )
 
-    def show_reader(self, index, program="", key=None):
+    def show_reader(
+        self, index: Path, program: str = "", key: str | None = None
+    ) -> None:
+        """Open the reader page inside the window.
+
+        Args:
+            index: Generated reader page.
+            program: Book2Speech command for live narration.
+            key: Shelf key of the book to open.
+        """
         from .live import reader_url
 
         if QWebEngineView is None:
@@ -484,23 +517,27 @@ class Window(QWidget):
             )
         )
 
-    def reader_loaded(self, ok):
+    def reader_loaded(self, ok: bool) -> None:
+        """Watch the embedded browser for shortcuts."""
         if ok and self.web.focusProxy():
             self.web.focusProxy().installEventFilter(self)
 
-    def stop_speech(self):
+    def stop_speech(self) -> None:
+        """End the live narration workers."""
         for process in self.speech_workers:
             if process.poll() is None:
                 process.terminate()
         self.speech_workers.clear()
 
-    def leave_reader(self):
+    def leave_reader(self) -> None:
+        """Close the embedded reader and return to the library."""
         self.stop_speech()
         self.web.setUrl(QUrl("about:blank"))
         self.library.reload()
         self.pages.setCurrentIndex(1)
 
-    def apply_mode(self, mode):
+    def apply_mode(self, mode: str) -> None:
+        """Apply and save a theme."""
         mode = mode if mode in THEMES else "dark"
         dark = mode in ("dark", "midnight")
         self.modes.buttons()[int(dark)].setChecked(True)
@@ -515,20 +552,24 @@ class Window(QWidget):
         self.emblem.update()
         self.settings.setValue("theme", mode)
 
-    def format_code(self):
+    def format_code(self) -> str:
+        """Return the selected output format."""
         return OUTPUTS[self.formats.checkedId()]
 
-    def update_summary(self):
+    def update_summary(self) -> None:
+        """Show the languages and format next to the start button."""
         self.summary.setText(
             f"{self.source.currentData().upper()} → {self.target.currentData().upper()}    /    {self.format_code().upper()}    /    2 EDITIONS"
         )
 
-    def swap(self):
+    def swap(self) -> None:
+        """Exchange the source and target languages."""
         a, b = self.source.currentIndex(), self.target.currentIndex()
         self.source.setCurrentIndex(b)
         self.target.setCurrentIndex(a)
 
-    def format_changed(self):
+    def format_changed(self) -> None:
+        """Explain the selected output format."""
         fmt = self.format_code()
         if fmt in CALIBRE_OUTPUTS:
             hint = "Both editions use Calibre (ebook-convert)."
@@ -538,7 +579,8 @@ class Window(QWidget):
             hint = "Both editions use justified text and paragraph spacing."
         self.format_hint.setText(hint)
 
-    def model_changed(self):
+    def model_changed(self) -> None:
+        """Explain the selected model and disable settings it ignores."""
         model = self.model.currentData()
         for widget in (self.weights, self.browse_weights, self.device):
             widget.setEnabled(not external(model))
@@ -552,7 +594,8 @@ class Window(QWidget):
             hint = "Noncommercial research model. First use downloads weights."
         self.hint.setText(hint)
 
-    def ask_overwrite(self, paths):
+    def ask_overwrite(self, paths: Sequence[Path]) -> bool:
+        """Ask before replacing existing editions."""
         dialog = QMessageBox(self)
         dialog.setWindowTitle("Overwrite existing files?")
         dialog.setTextFormat(Qt.TextFormat.PlainText)
@@ -573,7 +616,8 @@ class Window(QWidget):
         dialog.exec()
         return dialog.clickedButton() is overwrite
 
-    def translate(self):
+    def translate(self) -> None:
+        """Start a translation, or stop the one that is running."""
         if self.worker and self.worker.isRunning():
             self.worker.requestInterruption()
             self.status.setText("Stopping…")
@@ -614,7 +658,8 @@ class Window(QWidget):
         self.preview.clear()
         self.worker.start()
 
-    def progress(self, done, total, msg):
+    def progress(self, done: int, total: int, msg: str) -> None:
+        """Show the translation progress and the latest sentence."""
         self.bar.setRange(0, total)
         self.bar.setValue(done)
         if "\n" in msg:
@@ -623,7 +668,8 @@ class Window(QWidget):
         else:
             self.status.setText(msg)
 
-    def finished(self):
+    def finished(self) -> None:
+        """Show the saved editions or the error."""
         self.form.setEnabled(True)
         self.start.setEnabled(True)
         self.start.setText("TRANSLATE BOOK")
@@ -635,7 +681,8 @@ class Window(QWidget):
         )
         self.open.setVisible(not self.worker.error)
 
-    def closeEvent(self, event):
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Stop running work before the window closes."""
         if self.library and self.library.busy():
             self.library.stop()
             event.ignore()
@@ -648,7 +695,8 @@ class Window(QWidget):
             event.accept()
 
 
-def launch():
+def launch() -> None:
+    """Start the desktop app."""
     app = QApplication(sys.argv[:1])
     window = Window()
     window.show()

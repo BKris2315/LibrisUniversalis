@@ -1,6 +1,14 @@
 """Optional local multilingual paragraph comparison."""
 
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
 from . import catalog, reader
+
+if TYPE_CHECKING:
+    import numpy as np
 
 BASE = "https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/resolve/e8f8c211226b894fcb81acc59f3b34ba3efd5f42/"
 FILES = {
@@ -9,14 +17,18 @@ FILES = {
 }
 
 
-def paths():
+def paths() -> list[Path]:
+    """Return where the tokenizer and the model are stored."""
     return [
         reader.LIBRARY / "models" / "minilm" / name.split("/")[-1] for name in FILES
     ]
 
 
 class Encoder:
-    def __init__(self):
+    """Multilingual MiniLM sentence encoder running on the CPU."""
+
+    def __init__(self) -> None:
+        """Load the model, downloading it on first use."""
         try:
             import onnxruntime as ort
             from tokenizers import Tokenizer
@@ -37,7 +49,8 @@ class Encoder:
             str(model), options, providers=["CPUExecutionProvider"]
         )
 
-    def embed(self, texts):
+    def embed(self, texts: list[str]) -> np.ndarray:
+        """Return one unit vector per text."""
         import numpy as np
 
         # Batch similar lengths to avoid padding dialogue to the longest paragraphs.
@@ -62,12 +75,19 @@ class Encoder:
             )
         return unit(np.vstack(result).astype(np.float32))[np.argsort(order)]
 
-    def similarities(self, left, right):
+    def similarities(
+        self, left: list[str], right: list[str]
+    ) -> dict[tuple[int, int], np.ndarray]:
+        """Compare groups of neighbouring paragraphs from both editions.
+
+        Returns:
+            A similarity matrix for each group size in ``catalog.GROUPS``.
+        """
         import numpy as np
 
         a, b = np.split(self.embed(left + right), [len(left)])
 
-        def groups(x, n):
+        def groups(x: np.ndarray, n: int) -> np.ndarray:
             return unit(sum(x[i : len(x) - n + i + 1] for i in range(n)))
 
         return {
@@ -77,7 +97,8 @@ class Encoder:
         }
 
 
-def unit(x):
+def unit(x: np.ndarray) -> np.ndarray:
+    """Scale each row to length one."""
     import numpy as np
 
     return x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-8)

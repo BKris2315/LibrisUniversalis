@@ -1,13 +1,18 @@
 """Desktop library and catalogue browser."""
 
+from __future__ import annotations
+
 import copy
 import json
 import re
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -27,20 +32,28 @@ from PySide6.QtWidgets import (
 )
 
 from . import catalog, jobs, reader
-from .jobs import Work
-from .books import INPUTS
+from .books import INPUTS, OUTPUTS
+from .editions import export_book
 from .gui import label, menu
+from .jobs import Work
+from .live import VOICES
 from .models import LANGUAGES, external
+from .typedefs import Book, CatalogEntry
+
+if TYPE_CHECKING:
+    from .gui import Window
 
 
-def button(name, action):
+def button(name: str, action: Callable[[], object]) -> QPushButton:
+    """Build a button that calls an action without arguments."""
     b = QPushButton(name)
     b.setAutoDefault(False)
     b.clicked.connect(lambda: action())
     return b
 
 
-def row(parent, *widgets):
+def row(parent: QBoxLayout, *widgets: QWidget) -> QHBoxLayout:
+    """Add widgets side by side and return their layout."""
     layout = QHBoxLayout()
     parent.addLayout(layout)
     for widget in widgets:
@@ -48,7 +61,8 @@ def row(parent, *widgets):
     return layout
 
 
-def choice():
+def choice() -> QComboBox:
+    """Build a drop-down that does not grow with long titles."""
     combo = QComboBox()
     combo.setMinimumContentsLength(12)
     combo.setSizeAdjustPolicy(
@@ -58,19 +72,25 @@ def choice():
 
 
 class Task(QThread):
+    """Run a job without blocking the interface."""
+
     message = Signal(str)
 
-    def __init__(self, parent, job):
+    def __init__(
+        self, parent: QWidget, job: Work | Callable[[Callable[[str], None]], Any]
+    ) -> None:
         super().__init__(parent)
         self.job = job
         self.error = None
 
-    def progress(self, text):
+    def progress(self, text: str) -> None:
+        """Show a message, or stop here if the user cancelled."""
         if self.isInterruptionRequested():
             raise InterruptedError("Cancelled")
         self.message.emit(text)
 
-    def run(self):
+    def run(self) -> None:
+        """Run the job and keep its result or error."""
         try:
             if isinstance(self.job, Work):
                 self.result = jobs.run(
@@ -84,7 +104,15 @@ class Task(QThread):
 
 
 class Mapping(QDialog):
-    def __init__(self, parent, left, right, action):
+    """Dialog to match the chapters of a book with an edition or recording."""
+
+    # Book chapter index with its match, or None for continuous text.
+    mapping: list[tuple[int, Any]] | None
+
+    def __init__(
+        self, parent: QWidget, left: Sequence[Any], right: Sequence[Any], action: str
+    ) -> None:
+        """Set up the dialog. ``right`` holds chapters or recording tracks."""
         super().__init__(parent)
         self.setObjectName("window")
         self.setWindowTitle("Check chapter order")
@@ -142,7 +170,7 @@ class Mapping(QDialog):
             )
         self.count.setValue(count)
 
-        def refresh():
+        def refresh() -> None:
             if isinstance(right[0], dict):
                 whole = self.continuous.isChecked()
                 for spin in (self.left, self.right, self.count):
@@ -171,7 +199,11 @@ class Mapping(QDialog):
 
 
 class Library(QWidget):
-    def __init__(self, parent):
+    """Shelf page with catalogues, pairing, narration and word tools."""
+
+    found: list[dict[str, Any]]
+
+    def __init__(self, parent: Window) -> None:
         super().__init__(parent)
         self.host = parent
         self.setWindowTitle("Libris Universalis · Library")
@@ -218,6 +250,7 @@ class Library(QWidget):
             label("ACTIVE BOOK"),
             self.shelf,
             button("Read", self.read),
+            button("Export book", self.export_book),
             button("Export shelf", self.export_shelf),
         ).setStretch(1, 1)
         self.summary = label("", "hint")
@@ -321,12 +354,20 @@ class Library(QWidget):
         )
         self.side = choice()
         self.engine = menu(
-            {"timed": "Kokoro · timed EN", "kokoro": "Kokoro", "omnivoice": "OmniVoice"}
+            {
+                "timed": "Kokoro · word timing",
+                "kokoro": "Kokoro",
+                "omnivoice": "OmniVoice",
+            }
         )
         self.side.currentIndexChanged.connect(self.default_voice)
         self.scope = choice()
-        self.voice = QLineEdit()
-        self.voice.setPlaceholderText("Voice ID or OmniVoice style (optional)")
+        self.voice = choice()
+        self.voice.setEditable(True)
+        self.voice.lineEdit().setPlaceholderText(
+            "Voice ID or OmniVoice style (optional)"
+        )
+        self.engine.currentIndexChanged.connect(self.list_voices)
         self.program = QLineEdit(parent.settings.value("speechPath", ""))
         self.program.setPlaceholderText("Book2Speech CLI · default searches PATH")
         create.addWidget(label("AUDIOBOOK FOR THE ACTIVE BOOK"))
@@ -420,23 +461,32 @@ class Library(QWidget):
             "Search Gutenberg or add a local book. Catalogue downloads start on request."
         )
 
-    def tab(self, title):
+    def tab(self, title: str) -> QVBoxLayout:
+        """Add a tab and return its layout."""
         widget = QWidget()
         self.tabs.addTab(widget, title)
         layout = QVBoxLayout(widget)
         layout.setSpacing(12)
         return layout
 
-    def busy(self):
+    def busy(self) -> bool:
+        """Tell whether a task is running."""
         return self.worker is not None
 
-    def stop(self):
+    def stop(self) -> None:
+        """Ask the running task to stop."""
         if self.worker:
             self.worker.requestInterruption()
             self.cancel.setEnabled(False)
             self.status.setText("Stopping…")
 
-    def task(self, message, job, done):
+    def task(
+        self,
+        message: str,
+        job: Work | Callable[[Callable[[str], None]], Any],
+        done: Callable[[Any], object],
+    ) -> None:
+        """Run a job in the background, then pass its result to ``done``."""
         if self.busy():
             return
         self.status.setText(message)
@@ -449,7 +499,8 @@ class Library(QWidget):
         self.worker.finished.connect(self.task_finished)
         self.worker.start()
 
-    def task_finished(self):
+    def task_finished(self) -> None:
+        """Show the error or hand over the result of the finished task."""
         task = self.worker
         done = self.callback
         self.worker = None
@@ -464,10 +515,12 @@ class Library(QWidget):
             except Exception as e:
                 self.status.setText(str(e))
 
-    def codes(self):
+    def codes(self) -> list[str]:
+        """Return the source and target language codes."""
         return [v.currentData() for v in self.lang]
 
-    def languages(self):
+    def languages(self) -> None:
+        """Update the lists after a language change."""
         a, b = self.codes()
         self.direction.clear()
         for x, y in [(a, b), (b, a)]:
@@ -482,7 +535,8 @@ class Library(QWidget):
         for i in range(2):
             self.page(i, 0)
 
-    def reload(self):
+    def reload(self) -> None:
+        """Read the shelf again if another process changed it."""
         file = reader.LIBRARY / "library.json"
         stamp = file.stat().st_mtime_ns if file.exists() else None
         if hasattr(self, "shelf_stamp") and self.shelf_stamp == stamp:
@@ -508,10 +562,12 @@ class Library(QWidget):
             self.shelf.setCurrentIndex(self.shelf.findData(data["current"]))
         self.selected()
 
-    def book(self):
+    def book(self) -> Book | None:
+        """Return the active book."""
         return self.books.get(self.shelf.currentData())
 
-    def selected(self):
+    def selected(self) -> None:
+        """Update the controls for the active book."""
         self.hits.clear()
         self.other.clear()
         self.side.clear()
@@ -551,17 +607,59 @@ class Library(QWidget):
                 self.destination.findData(a if book["langs"][0] == b else b)
             )
 
-    def save(self, book):
+    def save(self, book: Book) -> None:
+        """Add a book to the shelf and make it active."""
         reader.publish(reader.LIBRARY, book)
         self.reload()
-        self.status.setText("Saved to library · Choose Read to open the active book.")
+        self.status.setText(
+            "Saved to library · Choose Read to open the active book"
+            + (" or Export book to save a file." if len(book["langs"]) == 2 else ".")
+        )
 
-    def need(self):
+    def need(self) -> bool:
+        """Return whether a book is active, with a hint if none is."""
         if not self.book():
             self.status.setText("Add a book to the library first.")
         return bool(self.book())
 
-    def export_shelf(self):
+    def export_book(self) -> None:
+        """Save the active bilingual book in one of the Translator's formats."""
+        if not self.need():
+            return
+        book = self.book()
+        if len(book["langs"]) != 2:
+            self.status.setText(
+                "Choose a bilingual book. Pair or translate this one first."
+            )
+            return
+        filters = {f"{fmt.upper()} (*.{fmt})": f".{fmt}" for fmt in OUTPUTS}
+        title = re.sub(r'[\\/:*?"<>|\s]+', " ", book["title"]).strip(" .")[:120]
+        name, chosen = QFileDialog.getSaveFileName(
+            self,
+            "Export bilingual book",
+            f"{title or 'book'}.{'-'.join(book['langs'])}.bilingual.epub",
+            ";;".join(filters),
+        )
+        if not name:
+            return
+        path = Path(name)
+        if path.suffix[1:] not in OUTPUTS:
+            # The dialog only checked the name without the added suffix.
+            path = path.with_name(path.name + filters.get(chosen, ".epub"))
+            if (
+                path.exists()
+                and QMessageBox.question(self, "Existing file", f"Replace {path.name}?")
+                != QMessageBox.StandardButton.Yes
+            ):
+                return
+        self.task(
+            f"Writing {path.name}…",
+            Work(export_book, copy.deepcopy(book), path),
+            lambda value: self.status.setText(f"Saved {value}"),
+        )
+
+    def export_shelf(self) -> None:
+        """Save the whole shelf for a reader on another device."""
         from .portable import export
 
         if not self.need():
@@ -579,11 +677,12 @@ class Library(QWidget):
                 lambda value: self.status.setText(f"Saved {value}"),
             )
 
-    def read(self):
+    def read(self) -> None:
+        """Open the active book in the reader."""
         if self.need():
             key = self.shelf.currentData()
 
-            def launch(index):
+            def launch(index: Path) -> None:
                 self.host.show_reader(index, self.program.text().strip(), key)
 
             self.task(
@@ -592,7 +691,8 @@ class Library(QWidget):
                 launch,
             )
 
-    def local(self):
+    def local(self) -> None:
+        """Import a local file and offer a catalogue search for it."""
         path = QFileDialog.getOpenFileName(
             self,
             "Add local book",
@@ -603,7 +703,7 @@ class Library(QWidget):
             return
         a, b = self.codes()
 
-        def review(book):
+        def review(book: Book) -> None:
             if not book["chapters"]:
                 self.status.setText("No readable text. This PDF may need OCR.")
                 return
@@ -652,7 +752,8 @@ class Library(QWidget):
             review,
         )
 
-    def use_title(self):
+    def use_title(self) -> None:
+        """Search the catalogues for the active book."""
         if not self.need():
             return
         book = self.book()
@@ -660,7 +761,7 @@ class Library(QWidget):
         self.query.setText(title)
         author = book.get("author", "").strip()
 
-        def suggest():
+        def suggest() -> None:
             options = [x for group in self.results for x in group]
             original = next((x for x in options if x[0] == book.get("gutenberg")), None)
             if original:
@@ -686,10 +787,22 @@ class Library(QWidget):
             then=suggest, author=author.split(",")[0].split()[-1] if author else ""
         )
 
-    def search(self, refresh=False, then=None, author=""):
+    def search(
+        self,
+        refresh: bool = False,
+        then: Callable[[], object] | None = None,
+        author: str = "",
+    ) -> None:
+        """List Gutenberg books in both languages.
+
+        Args:
+            refresh: Download the catalogue again.
+            then: Called once the results are shown.
+            author: Surname to search for instead of the title.
+        """
         query = self.query.text().strip()
 
-        def display(entries):
+        def display(entries: list[CatalogEntry]) -> None:
             self.catalogue = entries
             self.results = []
             for lang in self.codes():
@@ -714,7 +827,8 @@ class Library(QWidget):
                 display,
             )
 
-    def page(self, i, step):
+    def page(self, i: int, step: int) -> None:
+        """Move through the results of one language. A step of 0 starts over."""
         items = self.results[i]
         page = self.pages[i] = min(
             max(0, self.pages[i] + step if step else 0), max(0, (len(items) - 1) // 100)
@@ -730,7 +844,8 @@ class Library(QWidget):
             f"{self.lang[i].currentText()} · {len(items):,} books · page {page + 1}"
         )
 
-    def add(self, i):
+    def add(self, i: int) -> None:
+        """Download the selected Gutenberg book to the shelf."""
         if not self.editions[i].count():
             return
         x = self.results[i][self.pages[i] * 100 + self.editions[i].currentRow()]
@@ -741,13 +856,15 @@ class Library(QWidget):
             self.save,
         )
 
-    def related(self, i):
+    def related(self, i: int) -> None:
+        """Find other editions and recordings of the selected book."""
         if not self.editions[i].count():
             return
         x = self.results[i][self.pages[i] * 100 + self.editions[i].currentRow()]
         self.show_related(x)
 
-    def show_related(self, x):
+    def show_related(self, x: CatalogEntry) -> None:
+        """List books by the same author, then search for recordings."""
         surname = x[2].split(",")[0].strip()
         if not surname:
             self.term.setText(x[1])
@@ -764,7 +881,8 @@ class Library(QWidget):
         self.by.setCurrentIndex(0)
         self.find_audio((x[1], x[0]))
 
-    def active_audio(self):
+    def active_audio(self) -> None:
+        """Search recordings for the active book."""
         if not self.need():
             return
         book = self.book()
@@ -775,7 +893,12 @@ class Library(QWidget):
         )
         self.find_audio((book["title"], book.get("gutenberg", "")))
 
-    def find_audio(self, reference=None):
+    def find_audio(self, reference: tuple[str, str] | None = None) -> None:
+        """Search LibriVox.
+
+        Args:
+            reference: Title and Gutenberg number used to rank the results.
+        """
         self.reference = reference or ("", "")
         term = self.term.text().strip()
         if not term:
@@ -788,7 +911,8 @@ class Library(QWidget):
             self.source_results if reference else self.show_audio,
         )
 
-    def source_results(self, items):
+    def source_results(self, items: list[dict[str, Any]]) -> None:
+        """Show recordings, then open the tab with the best next step."""
         self.show_audio(items)
         if (
             self.book()
@@ -820,7 +944,8 @@ class Library(QWidget):
                 "No target edition or clear narration match found. Translate the book, then select the narration language."
             )
 
-    def show_audio(self, items):
+    def show_audio(self, items: list[dict[str, Any]]) -> None:
+        """List recordings by language, best match first."""
         for i, combo in enumerate(self.recordings):
             name = self.lang[i].currentText()
             self.audio[i] = [
@@ -828,7 +953,7 @@ class Library(QWidget):
             ]
             combo.clear()
 
-            def rank(item):
+            def rank(item: dict[str, Any]) -> float:
                 return catalog.recording_score(item, *self.reference)
 
             active = self.book()
@@ -862,7 +987,8 @@ class Library(QWidget):
             )
         )
 
-    def detail(self, i):
+    def detail(self, i: int) -> None:
+        """Open the page of the selected recording."""
         if self.audio[i]:
             item = self.audio[i][self.recordings[i].currentRow()]
             url = QUrl(item.get("url_librivox") or "")
@@ -870,7 +996,8 @@ class Library(QWidget):
                 url = QUrl(f"https://librivox.org/rss/{int(item['id'])}")
             QDesktopServices.openUrl(url)
 
-    def record(self, i):
+    def record(self, i: int) -> None:
+        """Download the selected recording and attach it to the active book."""
         lang = self.codes()[i]
         if not self.need() or not self.audio[i]:
             return
@@ -880,7 +1007,7 @@ class Library(QWidget):
             return
         item = self.audio[i][self.recordings[i].currentRow()]
 
-        def review(tracks):
+        def review(tracks: Sequence[tuple[str | None, str]]) -> None:
             dialog = Mapping(self, book["chapters"], tracks, "Download and attach")
             if dialog.exec() and self.replace_audio(lang):
                 self.task(
@@ -897,15 +1024,15 @@ class Library(QWidget):
 
         self.task("Loading chapter list…", Work(catalog.tracks, item["id"]), review)
 
-    def find_editions(self):
-
+    def find_editions(self) -> None:
+        """Search for published editions in the other language."""
         title = self.foreign_title.text()
         author = self.writer.text()
         lang = self.foreign_lang.currentData()
         entries = self.catalogue
         self.hits.clear()
 
-        def done(result):
+        def done(result: tuple[Any, tuple[list[dict[str, Any]], str]]) -> None:
             self.catalogue, (self.found, warning) = result
             for hit in self.found:
                 self.hits.addItem(hit["label"] + "   ·   " + hit["name"])
@@ -926,11 +1053,13 @@ class Library(QWidget):
             done,
         )
 
-    def open_listing(self):
+    def open_listing(self) -> None:
+        """Open the selected edition at its provider."""
         if self.hits.currentRow() >= 0:
             QDesktopServices.openUrl(QUrl(self.found[self.hits.currentRow()]["url"]))
 
-    def pair_base(self):
+    def pair_base(self) -> Book | None:
+        """Return the single-language book to pair, if there is one."""
         active = self.book()
         if not active:
             return None
@@ -944,7 +1073,8 @@ class Library(QWidget):
         )
         return None
 
-    def acquire(self):
+    def acquire(self) -> None:
+        """Download the selected edition and pair it with the active book."""
         if self.hits.currentRow() < 0:
             return
         entry = self.found[self.hits.currentRow()].get("entry")
@@ -962,7 +1092,8 @@ class Library(QWidget):
                 lambda other: self.review_pair(base, other),
             )
 
-    def local_pair(self):
+    def local_pair(self) -> None:
+        """Pair the active book with a local file."""
         base = self.pair_base()
         if not base:
             return
@@ -982,7 +1113,8 @@ class Library(QWidget):
                 lambda other: self.review_pair(base, other),
             )
 
-    def review_pair(self, base, other):
+    def review_pair(self, base: Book, other: Book) -> None:
+        """Save the second edition, then pair it after checking the chapters."""
         if other["langs"] == base["langs"] or not other["chapters"]:
             self.status.setText("Choose a readable edition in a different language.")
             return
@@ -997,7 +1129,8 @@ class Library(QWidget):
                 self.save,
             )
 
-    def combine(self):
+    def combine(self) -> None:
+        """Pair the active book with another one on the shelf."""
         if not self.need() or not self.other.count():
             self.status.setText(
                 "Add two single-language editions in different languages first."
@@ -1015,7 +1148,8 @@ class Library(QWidget):
                 self.save,
             )
 
-    def translate(self, narrate=False):
+    def translate(self, narrate: bool = False) -> None:
+        """Translate the active book, optionally narrating the result."""
         if not self.need():
             return
         book = copy.deepcopy(self.book())
@@ -1027,7 +1161,7 @@ class Library(QWidget):
         path = Path(weights) if weights and not external(model) else None
         selection = self.scope.currentData()
 
-        def ready(translated):
+        def ready(translated: Book) -> None:
             self.save(translated)
             self.side.setCurrentIndex(self.side.findData(target))
             if narrate:
@@ -1051,12 +1185,14 @@ class Library(QWidget):
             ready,
         )
 
-    def program_path(self):
+    def program_path(self) -> None:
+        """Choose the Book2Speech command."""
         path = QFileDialog.getOpenFileName(self, "Book2Speech CLI")[0]
         if path:
             self.program.setText(path)
 
-    def replace_audio(self, lang):
+    def replace_audio(self, lang: str) -> bool:
+        """Ask before replacing existing audio links."""
         return (
             not any(lang in c["audio"] for c in self.book()["chapters"])
             or QMessageBox.question(
@@ -1067,7 +1203,8 @@ class Library(QWidget):
             == QMessageBox.StandardButton.Yes
         )
 
-    def manifest(self):
+    def manifest(self) -> None:
+        """Attach recordings listed in a Book2Speech manifest."""
         if not self.need():
             return
         lang = self.side.currentData()
@@ -1077,24 +1214,29 @@ class Library(QWidget):
         if path and self.replace_audio(lang):
             book = copy.deepcopy(self.book())
 
-            def load(p):
+            def load(p: Callable[[str], None]) -> Book:
                 reader.attach(book, Path(path), lang)
                 return book
 
             self.task("Attaching audio…", load, self.save)
 
-    def default_voice(self):
+    def default_voice(self) -> None:
+        """Select the best narration engine for the language."""
         lang = self.side.currentData()
-        engine = (
-            "kokoro"
-            if lang in ("es", "fr", "hi", "it", "ja", "pt", "zh")
-            else "omnivoice"
-        )
-        self.engine.setCurrentIndex(
-            self.engine.findData("timed" if lang == "en" else engine)
-        )
+        engine = "timed" if lang in VOICES else "omnivoice"
+        self.engine.setCurrentIndex(self.engine.findData(engine))
+        self.list_voices()
 
-    def chapter_indices(self, lang, align=False):
+    def list_voices(self) -> None:
+        """Offer the Kokoro voices for the narration language."""
+        self.voice.clear()
+        if self.engine.currentData() != "omnivoice":
+            self.voice.addItems(list(VOICES.get(self.side.currentData(), ())))
+        self.voice.setCurrentIndex(-1)
+        self.voice.clearEditText()
+
+    def chapter_indices(self, lang: str, align: bool = False) -> list[int]:
+        """Return the chapters to narrate, or to align if ``align`` is set."""
         scope = self.scope.currentData()
         result = []
         for i, c in enumerate(self.book()["chapters"]):
@@ -1115,7 +1257,8 @@ class Library(QWidget):
             )
         return result
 
-    def align_audio(self):
+    def align_audio(self) -> None:
+        """Add word times to existing recordings."""
         from .align import align
 
         if not self.need():
@@ -1130,7 +1273,8 @@ class Library(QWidget):
                 self.save,
             )
 
-    def generate(self):
+    def generate(self) -> None:
+        """Narrate the selected chapters."""
         if not self.need():
             return
         lang = self.side.currentData()
@@ -1142,10 +1286,10 @@ class Library(QWidget):
         program = self.program.text().strip()
         self.host.settings.setValue("speechPath", program)
         engine = self.engine.currentData()
-        voice = self.voice.text().strip()
+        voice = self.voice.currentText().strip()
         book = copy.deepcopy(self.book())
 
-        def completed(book):
+        def completed(book: Book) -> None:
             self.save(book)
             self.side.setCurrentIndex(self.side.findData(lang))
 
@@ -1157,11 +1301,13 @@ class Library(QWidget):
             completed,
         )
 
-    def lexicon(self, thesaurus):
+    def lexicon(self, thesaurus: bool) -> str:
+        """Return the shelf key of the selected dictionary or thesaurus."""
         code = self.direction.currentData()
         return "synonyms-" + code.split("-")[0] if thesaurus else code
 
-    def install(self, key, fetch):
+    def install(self, key: str, fetch: Work) -> None:
+        """Load a word list and add it to the shelf."""
         if (
             key in self.installed
             and QMessageBox.question(
@@ -1171,7 +1317,7 @@ class Library(QWidget):
         ):
             return
 
-        def done(words):
+        def done(words: dict[str, list[str]]) -> None:
             if not words:
                 raise ValueError("No readable entries.")
             reader.publish(reader.LIBRARY, dictionaries={key: words})
@@ -1182,17 +1328,20 @@ class Library(QWidget):
 
         self.task("Loading word list…", Work(jobs.words, fetch), done)
 
-    def free(self):
+    def free(self) -> None:
+        """Download a FreeDict dictionary."""
         a, b = self.direction.currentData().split("-")
         self.install(self.lexicon(False), Work(catalog.freedict, a, b))
 
-    def english(self):
+    def english(self) -> None:
+        """Download the English thesaurus."""
         url = "https://raw.githubusercontent.com/LibreOffice/dictionaries/master/en/th_en_US_v2.dat"
         self.install(
             "synonyms-en", Work(catalog.download, url, catalog.CACHE / "en.dat")
         )
 
-    def import_words(self, thesaurus):
+    def import_words(self, thesaurus: bool) -> None:
+        """Load a dictionary or thesaurus from a file."""
         path = QFileDialog.getOpenFileName(
             self,
             "Load word list",
@@ -1202,7 +1351,8 @@ class Library(QWidget):
         if path:
             self.install(self.lexicon(thesaurus), Work(Path, path))
 
-    def clear_words(self, thesaurus):
+    def clear_words(self, thesaurus: bool) -> None:
+        """Remove a word list from the shelf."""
         key = self.lexicon(thesaurus)
         if (
             QMessageBox.question(

@@ -1,8 +1,13 @@
 """One set of keyboard bindings and palettes for the desktop pages."""
 
-import json
-from pathlib import Path
+from __future__ import annotations
 
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QSettings
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QComboBox,
@@ -16,6 +21,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+if TYPE_CHECKING:
+    from .gui import Window
+
 SPEC = json.loads(
     (Path(__file__).parent / "reader_assets/preferences.json").read_text()
 )
@@ -24,7 +32,8 @@ ACTIONS = SPEC["actions"]
 DEFAULTS = {name: values[1] for name, values in ACTIONS.items()}
 
 
-def bindings(settings):
+def bindings(settings: QSettings) -> dict[str, str]:
+    """Return the key for each action, using defaults where unset."""
     return {
         name: settings.value("keys/" + name, default)
         for name, default in DEFAULTS.items()
@@ -32,7 +41,9 @@ def bindings(settings):
 
 
 class Preferences(QWidget):
-    def __init__(self, host):
+    """Settings page for the theme and keyboard shortcuts."""
+
+    def __init__(self, host: Window) -> None:
         super().__init__()
         self.host = host
         layout = QVBoxLayout(self)
@@ -78,18 +89,21 @@ class Preferences(QWidget):
             if label == "Reset shortcuts":
                 buttons.addStretch()
 
-    def populate(self, values):
+    def populate(self, values: Mapping[str, str]) -> None:
+        """Show the given shortcuts without saving them."""
         self.warning.clear()
         for name, edit in self.editors.items():
             edit.setKeySequence(QKeySequence(values[name]))
 
-    def refresh(self):
+    def refresh(self) -> None:
+        """Show the saved settings."""
         self.palette_choice.setCurrentIndex(
             self.palette_choice.findData(self.host.settings.value("theme", "dark"))
         )
         self.populate(bindings(self.host.settings))
 
-    def save(self):
+    def save(self) -> None:
+        """Check the shortcuts for conflicts, then save and apply them."""
         keys = {}
         assigned = {}
         for name, edit in self.editors.items():

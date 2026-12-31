@@ -1,9 +1,13 @@
 import io
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from libris import books, catalog, published, reader
+from bs4 import BeautifulSoup
+
+from libris import books, catalog, editions, published, reader
 from libris.timed_speech import pointers
 
 
@@ -205,3 +209,132 @@ class EditionTests(unittest.TestCase):
         values = catalog._passages({"chapters": [{"rows": [[text, "", True]]}]})
         self.assertEqual(" ".join(values), text)
         self.assertLessEqual(max(map(len, values)), 620)
+
+
+class ExportTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        # One line has two translations. Pairing has merged paragraphs in others.
+        self.book = {
+            "title": "Yes & <No>",
+            "author": "A. Writer",
+            "langs": ["en", "es"],
+            "chapters": [
+                {
+                    "title": "One / Uno",
+                    "rows": [
+                        ["Yes.", "Sí.", True],
+                        ["Yes.", "Claro.", False],
+                        ["First.\n\nSecond.", "Todo <b>junto</b>.", True],
+                    ],
+                },
+                {
+                    "title": "Two / Dos",
+                    "rows": [['"End" & more.', "Fin.\n\nY más.", True]],
+                },
+            ],
+        }
+
+    def test_html_round_trip(self):
+        path = editions.export_book(self.book, self.root / "book.html")
+        result = reader.bilingual(path)
+        self.assertEqual(result["title"], self.book["title"])
+        self.assertEqual(result["langs"], self.book["langs"])
+        self.assertEqual(
+            [{"title": c["title"], "rows": c["rows"]} for c in result["chapters"]],
+            self.book["chapters"],
+        )
+        page = BeautifulSoup(path.read_bytes(), "html.parser")
+        self.assertEqual(len(page.select(".original br")), 1)
+
+    def test_html_round_trip_with_blank_paragraph(self):
+        self.book["chapters"][1]["rows"] = [["A.", "B.\n\n\n\nC.", True]]
+        path = editions.export_book(self.book, self.root / "book.html")
+        self.assertEqual(
+            reader.bilingual(path)["chapters"][1]["rows"],
+            self.book["chapters"][1]["rows"],
+        )
+
+    def test_html_has_no_carriage_returns(self):
+        def windows(path, data, encoding=None, errors=None, newline=None):
+            with path.open("w", encoding=encoding, newline=newline or "\r\n") as f:
+                return f.write(data)
+
+        with patch.object(Path, "write_text", windows):
+            path = editions.export_book(self.book, self.root / "book.html")
+        self.assertNotIn(b"\r", path.read_bytes())
+
+    def test_docx_order_and_heading_styles(self):
+        from docx import Document
+
+        path = self.root / "book.docx"
+        passages = [
+            *editions.shelf_passages(self.book),
+            editions.Passage((("Notes", "Notas"),), 2),
+        ]
+        editions.render(path, passages, "en", "es", True, books.Metadata("Test", ""))
+        doc = Document(str(path))
+        self.assertEqual(
+            [(p.text, p.style.name) for p in doc.paragraphs],
+            [
+                ("One / Uno", "Heading 1"),
+                ("Yes.", "Normal"),
+                ("Sí.", "Normal"),
+                ("Yes.", "Normal"),
+                ("Claro.", "Normal"),
+                ("First.", "Normal"),
+                ("Second.", "Normal"),
+                ("Todo <b>junto</b>.", "Normal"),
+                ("Two / Dos", "Heading 1"),
+                ('"End" & more.', "Normal"),
+                ("Fin.", "Normal"),
+                ("Y más.", "Normal"),
+                ("Notes\nNotas", "Heading 2"),
+            ],
+        )
+        # Word expects the page settings after every paragraph.
+        self.assertTrue(doc.element.body[-1].tag.endswith("}sectPr"))
+
+    def test_text_layout(self):
+        path = editions.export_book(self.book, self.root / "book.txt")
+        self.assertEqual(
+            path.read_text(encoding="utf-8").split("\n\n")[:3],
+            [
+                "One / Uno",
+                "Yes.\nSí.\nYes.\nClaro.",
+                "First.\nSecond.\nTodo <b>junto</b>.",
+            ],
+        )
+
+    def test_formats_keep_each_translation(self):
+        for fmt in ("epub", "docx", "rtf"):
+            with self.subTest(fmt=fmt):
+                path = editions.export_book(self.book, self.root / f"book.{fmt}")
+                text = " ".join(" ".join(books.paragraphs(path)).split())
+                self.assertIn(
+                    "One / Uno Yes. Sí. Yes. Claro. "
+                    "First. Second. Todo <b>junto</b>. Two / Dos",
+                    text,
+                )
+
+    def test_rejected_or_failed_export_keeps_file(self):
+        path = self.root / "book.html"
+        path.write_text("Old")
+        with self.assertRaisesRegex(ValueError, "bilingual"):
+            editions.export_book({**self.book, "langs": ["en"]}, path)
+        for name in ("book.odt", "book"):
+            with self.assertRaisesRegex(ValueError, "Unknown output format"):
+                editions.export_book(self.book, self.root / name)
+
+        def fail(draft, *args):
+            draft.write_text("Partial")
+            raise OSError("disk full")
+
+        with patch.object(editions, "render", fail), self.assertRaises(OSError):
+            editions.export_book(self.book, path)
+        self.assertEqual(path.read_text(), "Old")
+        self.assertEqual(list(self.root.iterdir()), [path])
+        editions.export_book(self.book, path)
+        self.assertIn("Claro.", path.read_text(encoding="utf-8"))

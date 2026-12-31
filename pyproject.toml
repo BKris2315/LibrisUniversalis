@@ -42,3 +42,20 @@ packages = ["libris"]
 
 [tool.setuptools.package-data]
 libris = ["reader_assets/*"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "D", "ANN"]
+ignore = [
+    "E501",   # Long user messages stay on one line. The formatter wraps code.
+    "D105",   # Magic methods and
+    "D107",   # constructors are documented by their class.
+    "ANN401", # Shelf records come from JSON.
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D", "ANN"]
+"tools/*" = ["D", "ANN"]
+"packaging/*" = ["D", "ANN", "E402"]

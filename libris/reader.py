@@ -1,5 +1,7 @@
 """Build a local, offline bookshelf for a browser."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import math
@@ -7,6 +9,7 @@ import posixpath
 import re
 import tarfile
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
@@ -15,16 +18,19 @@ from bs4 import BeautifulSoup
 
 from . import books
 from .books import metadata
+from .typedefs import Book, Chapter
 
 LIBRARY = Path.home() / ".libris" / "reader"
 ASSETS = Path(__file__).with_name("reader_assets")
 
 
-def chapter(title):
+def chapter(title: str) -> Chapter:
+    """Return an empty chapter."""
     return {"title": title, "rows": [], "audio": {}}
 
 
-def bilingual(path):
+def bilingual(path: Path) -> Book:
+    """Read a bilingual HTML edition written by Libris."""
     soup = BeautifulSoup(path.read_bytes(), "html.parser", from_encoding="utf-8")
     chapters = []
     for block in soup.select("h1,h2,h3,h4,h5,h6,div.paragraph"):
@@ -47,7 +53,8 @@ def bilingual(path):
     }
 
 
-def seconds(value):
+def seconds(value: str) -> float:
+    """Convert an EPUB clock value to seconds."""
     parts = value.rstrip("s").split(":")
     if value.endswith("ms"):
         result = float(value[:-2]) / 1000
@@ -58,7 +65,8 @@ def seconds(value):
     return result
 
 
-def relative(base, href):
+def relative(base: str, href: str) -> str:
+    """Resolve a link inside an EPUB, refusing paths that leave it."""
     url = urlsplit(href)
     path = posixpath.normpath(
         posixpath.join(posixpath.dirname(base), unquote(url.path))
@@ -68,7 +76,7 @@ def relative(base, href):
     return path
 
 
-def overlays(path, library):
+def overlays(path: Path, library: Path) -> Book | None:
     """Read the narrated fragments in spine order. Never extract archive paths."""
     with ZipFile(path) as z:
         container = ET.fromstring(z.read("META-INF/container.xml"))
@@ -143,7 +151,7 @@ def overlays(path, library):
             }
 
 
-def recover_chapters(chapters):
+def recover_chapters(chapters: Sequence[Chapter]) -> list[Chapter]:
     """Recover plain-text headings, including books imported before this fix."""
     result = []
     for original in chapters:
@@ -166,7 +174,7 @@ def recover_chapters(chapters):
                 and re.fullmatch(r"\d{1,4}|[IVXLCDM]+", texts[i + 1])
             ):
                 headings[i] = ("Chapter " + texts[i + 1], 2)
-            elif re.fullmatch(r"chapter (?:\d{1,4}|[ivxlcdm]+)", t, re.I):
+            elif re.fullmatch(r"chapter (?:\d{1,4}|[ivxlcdm]+)", t, re.IGNORECASE):
                 headings[i] = (t, 1)
         # A lone reference is weak evidence, especially in a contents page.
         if len(headings) < 2 or len(blocks) < 3 * len(headings):
@@ -212,7 +220,7 @@ def recover_chapters(chapters):
     return result
 
 
-def epub_blocks(path):
+def epub_blocks(path: Path) -> list[tuple[str, int]]:
     """Read straightforward XHTML in spine order, falling back for complex markup."""
     blocks = []
     with ZipFile(path) as archive:
@@ -236,13 +244,13 @@ def epub_blocks(path):
             # Flush at block boundaries but keep adjacent inline text together.
             parts = []
 
-            def flush(level):
+            def flush(level: int) -> None:
                 text = "".join(parts).strip()
                 if text:
                     blocks.append((text, level))
                 parts.clear()
 
-            def visit(node, level=0):
+            def visit(node: ET.Element, level: int = 0) -> None:
                 name = node.tag.split("}")[-1].lower()
                 if name in ("script", "style", "svg", "img"):
                     return
@@ -279,7 +287,8 @@ def epub_blocks(path):
     return blocks
 
 
-def reading_blocks(path):
+def reading_blocks(path: Path) -> Iterator[tuple[str, int]]:
+    """Yield text blocks, using the fast EPUB reader where it works."""
     if path.suffix.lower() == ".epub":
         try:
             blocks = epub_blocks(path)
@@ -291,7 +300,15 @@ def reading_blocks(path):
     yield from books._blocks(path)
 
 
-def load_book(path, source, target, library):
+def load_book(path: Path, source: str, target: str, library: Path) -> Book:
+    """Read a file as a shelf book.
+
+    Args:
+        path: Book in one of the input formats or a Libris bilingual HTML file.
+        source: Language of the text.
+        target: Language for word lookup.
+        library: Shelf folder that receives audio from narrated EPUBs.
+    """
     if path.suffix.lower() in (".html", ".htm"):
         return bilingual(path)
     if path.suffix.lower() == ".epub":
@@ -322,7 +339,8 @@ def load_book(path, source, target, library):
     }
 
 
-def attach(book, manifest, lang):
+def attach(book: Book, manifest: Path, lang: str) -> None:
+    """Link the recordings in a Book2Speech manifest to the chapters."""
     entries = json.loads(manifest.read_text(encoding="utf-8"))["chapters"]
     if len(entries) != len(book["chapters"]) or lang not in book["langs"]:
         raise ValueError(
@@ -345,7 +363,8 @@ def attach(book, manifest, lang):
         c["audio"][lang] = track.as_uri()
 
 
-def dictionary(path):
+def dictionary(path: Path) -> dict[str, list[str]]:
+    """Read headwords and translations from a FreeDict archive."""
     words = {}
     with tarfile.open(path) as tar:
         f = tar.extractfile(
@@ -365,7 +384,19 @@ def dictionary(path):
     return {k: v for k, v in words.items() if v}
 
 
-def publish(library, book=None, dictionaries=None):
+def publish(
+    library: Path,
+    book: Book | None = None,
+    dictionaries: dict[str, dict[str, list[str]]] | None = None,
+) -> Path:
+    """Add a book or word lists to the shelf and rebuild the reader page.
+
+    Saving a book again keeps its earlier recordings and word times. An empty
+    word list removes the installed one.
+
+    Returns:
+        The path of the reader page.
+    """
     library.mkdir(parents=True, exist_ok=True)
     data = library / "library.json"
     shelf = (
@@ -412,10 +443,11 @@ ASSET_NAMES = (
     "files.js",
     "controls.js",
     "preferences.json",
+    "voices.json",
 )
 
 
-def shelf_index(library):
+def shelf_index(library: Path) -> Path:
     """Reuse the generated reader if neither the shelf nor the UI has changed."""
     index = library / "index.html"
     data = library / "library.json"
@@ -431,7 +463,8 @@ def shelf_index(library):
     return _write_index(library, data.read_text(encoding="utf-8"))
 
 
-def _write_index(library, payload):
+def _write_index(library: Path, payload: str) -> Path:
+    """Build the self-contained reader page around the shelf data."""
     html = (ASSETS / "index.html").read_text(encoding="utf-8")
     for asset in ASSET_NAMES:
         html = html.replace("@" + asset, (ASSETS / asset).read_text(encoding="utf-8"))
@@ -445,17 +478,31 @@ def _write_index(library, payload):
 
 
 def prepare(
-    path=None,
-    source="en",
-    target="es",
-    library=LIBRARY,
-    manifest=None,
-    narration=None,
-    freedict=None,
-    model=None,
-    device="auto",
-    weights=None,
-):
+    path: Path | None = None,
+    source: str = "en",
+    target: str = "es",
+    library: Path = LIBRARY,
+    manifest: Path | None = None,
+    narration: str | None = None,
+    freedict: Path | None = None,
+    model: str | None = None,
+    device: str = "auto",
+    weights: Path | None = None,
+) -> Path:
+    """Add the given material to the shelf and return the reader page.
+
+    Args:
+        path: Book to import.
+        source: Language of the book.
+        target: Language for translation and word lookup.
+        library: Shelf folder.
+        manifest: Book2Speech manifest with chapter recordings.
+        narration: Language of those recordings. Defaults to the first one.
+        freedict: Dictionary archive for this direction.
+        model: Translate the book with this model.
+        device: Device for the model.
+        weights: Local model folder.
+    """
     library.mkdir(parents=True, exist_ok=True)
     book = load_book(path, source, target, library) if path else None
     if model:

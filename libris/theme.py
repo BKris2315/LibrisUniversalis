@@ -1,19 +1,22 @@
 """Colors, keycaps and the book emblem for the desktop reader."""
 
+from __future__ import annotations
+
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QWidget
 
 
 class BookMark(QWidget):
     """Draw the page lines on a fixed grid so they stay sharp on high-DPI displays."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.setFixedSize(94, 59)
         self.dark = True
 
-    def paintEvent(self, event):
+    def paintEvent(self, event: QPaintEvent) -> None:
+        """Draw the emblem."""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         paper = "#e4d7a3" if self.dark else "#40382a"
@@ -42,7 +45,8 @@ class BookMark(QWidget):
             painter.drawRoundedRect(x, y, 4, 4, 1, 1)
 
 
-def stylesheet(dark, mode=None):
+def stylesheet(dark: bool, mode: str | None = None) -> str:
+    """Return the Qt stylesheet for a theme."""
     if dark:
         base, panel, field, ink, muted, line, edge = (
             "#10100f",

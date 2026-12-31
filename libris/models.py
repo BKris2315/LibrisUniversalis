@@ -1,8 +1,15 @@
 """Model adapters. Heavy ML dependencies are loaded only for in-process inference."""
 
+from __future__ import annotations
+
 import json
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
+
+if TYPE_CHECKING:
+    from .core import Job
 
 LANGUAGES = {
     "en": ("English", "eng_Latn"),
@@ -40,10 +47,18 @@ DEVICES = ["auto", "cpu", "cuda"]
 
 
 class TooLong(Exception):
+    """Raised when a passage exceeds what the model can handle at once."""
+
     pass
 
 
-def transformer(job):
+def transformer(job: Job) -> Callable[[str], str]:
+    """Load an OPUS or NLLB model and return its translate function.
+
+    Raises:
+        RuntimeError: If a dependency, the model or memory is missing.
+        ValueError: If CUDA was requested but is unavailable.
+    """
     try:
         import torch
         from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
@@ -101,14 +116,14 @@ def transformer(job):
     )
 
     @torch.inference_mode()
-    def translate(sentence):
+    def translate(sentence: str) -> str:
         tokens = tokenizer(sentence, return_tensors="pt").to(device)
         if tokens.input_ids.shape[1] > 480:
             raise TooLong
         try:
-            ids = model.generate(
-                **tokens, **generate, num_beams=4, max_new_tokens=510
-            )[0]
+            ids = model.generate(**tokens, **generate, num_beams=4, max_new_tokens=510)[
+                0
+            ]
         except torch.cuda.OutOfMemoryError as error:
             raise RuntimeError(no_memory) from error
         if len(ids) >= 511:
@@ -118,11 +133,13 @@ def transformer(job):
     return translate
 
 
-def ollama_tag(model):
+def ollama_tag(model: str) -> str:
+    """Return the Ollama name of a TranslateGemma model."""
     return "translategemma:" + model.split("-")[1]
 
 
-def server(job):
+def server(job: Job) -> Callable[[str], str]:
+    """Return a translate function that uses a local model server."""
     hy = job.model == "hy-mt3"
     source, target = (LANGUAGES[x][0] for x in (job.source, job.target))
     port = 8080 if hy else 11434
@@ -131,7 +148,7 @@ def server(job):
     url = f"http://127.0.0.1:{port}/v1/chat/completions"
     client = build_opener(ProxyHandler({}))
 
-    def translate(sentence):
+    def translate(sentence: str) -> str:
         if hy:
             prompt = f"Translate the following text into {target}. Output only the translation.\n\n{sentence}"
         else:
@@ -187,11 +204,13 @@ def server(job):
     return translate
 
 
-def external(model):
+def external(model: str) -> bool:
+    """Tell whether a model runs in a separate local server."""
     return model.startswith("gemma-") or model == "hy-mt3"
 
 
-def translate_full(text, translate):
+def translate_full(text: str, translate: Callable[[str], str]) -> str:
+    """Translate text, splitting it where the model reaches its limit."""
     try:
         if len(text) > 1200:
             raise TooLong

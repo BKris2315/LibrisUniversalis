@@ -60,6 +60,13 @@ For the supplied *Jekyll and Hyde* demo, **Find for active book** should surface
 
 With chapter matching, the matcher keeps paragraph order and can group up to three paragraphs on one side with one on the other. It preserves the wording on both sides. Pairing is approximate, particularly with abridged books or reordered scenes. The reader saves a new shelf entry for the selected range. **Pair and create → Translate book** remains available separately.
 
+### Export a bilingual book
+
+1. Select the paired or translated book under **Active book**. A new pairing is selected automatically.
+2. Choose **Export book**, a file name and one of the eight formats: EPUB, HTML, TXT, DOCX, RTF, PDF, MOBI or AZW3. PDF, MOBI and AZW3 need Calibre.
+
+Each original passage sits directly above its match. Paired editions match whole paragraphs, so a row can hold several paragraphs where the editions divide the text differently. Check the pairing in the reader first, because the file repeats any wrong match. The export contains text and chapter titles without illustrations or audio. An exported HTML file opens in Libris Reader as a bilingual book. Check your rights to both texts before sharing the file.
+
 ### Books with missing or unreliable headings
 
 In the chapter preview, select **Match continuous text**. Libris suggests this when either edition has one section or the section counts differ by more than a factor of three. You can turn it on even if the chapter counts agree.
@@ -70,16 +77,33 @@ Libris reads the body paragraphs of both editions in order, ignoring the chapter
 
 ### Listen as you read
 
-Launch the desktop reader with [Book2Speech](https://github.com/BKris2315/book2speech) and Kokoro installed in the same Python environment as each other. Put the Book2Speech command on PATH or select it under **Pair and create → Browse** before using **Read**. For bilingual books set **Listen in** to English. Select **Kokoro live**, choose a US or UK voice and press **Play**. Use **Focus** to hide the contents. Change speed or pause from the playback bar.
+Launch the desktop reader with [Book2Speech](https://github.com/BKris2315/book2speech) and Kokoro installed in the same Python environment as each other. Put the Book2Speech command on PATH or select it under **Pair and create → Browse** before using **Read**. For bilingual books choose the spoken language under **Listen in**. Select **Kokoro live**, choose a voice and press **Play**. Use **Focus** to hide the contents. Change speed or pause from the playback bar.
 
-Inspired by [OpenReader](https://github.com/richardr1126/openreader), live playback generates short passages locally, preparing the next while you listen. The shared Kokoro model and selected voice download on first use and stay in the Hugging Face cache. Allow time for the initial download and CPU startup. A local worker keeps up to six audio snippets in memory and expires after 15 minutes of inactivity. Returning to Library closes the embedded voice worker. Reopen the reader to start a new session. Live playback does not save an audiobook.
+| Language | Voices | Extra packages in the Book2Speech environment |
+| --- | --- | --- |
+| English (US and UK) | 28 | None |
+| Spanish | 3 | None |
+| French | 1 | None |
+| Hindi | 4 | None |
+| Italian | 2 | None |
+| Portuguese (Brazil) | 3 | None |
+| Chinese (Mandarin) | 8 | `pip install "misaki[zh]"` |
+| Japanese | 5 | `pip install "misaki[ja]"`, then `python -m unidic download` |
 
-English Kokoro audio can also be generated in advance. For an existing recording, select its language and chapter range under **Pair and create → Align recording**. Source installs need `python -m pip install ".[align]"`. The first run fetches a Whisper model. Matching uses the transcript and chapter text. Word highlights may skip unmatched words. Browser voices depend on the browser reporting word boundaries. Untimed audio needs alignment for word tracking.
+The reader remembers one voice per language. Kokoro reports word times for English only. In other languages Libris derives them from the length of each sound, so a highlight can be slightly off around numbers and contractions. Chinese and Japanese text is highlighted by phrase.
+
+Inspired by [OpenReader](https://github.com/richardr1126/openreader), playback starts after the first short passage and keeps preparing speech while you listen. Up to ten passages, usually two to three minutes, wait ahead of the current one, and playback continues into the next chapter. If the computer generates speech more slowly than you listen, playback waits for the next passage and then resumes.
+
+Generated passages are stored in `.libris/speech` in your home folder and reused when you go back or reopen the book. The oldest are removed above 1 GB, which holds about four hours. The files contain narrated book text. You can delete the folder at any time. This cache is separate from saved audiobooks.
+
+The Kokoro model and each voice download on first use and stay in the Hugging Face cache. Allow time for the initial download and CPU startup. The local worker stays available while the reader is open, even when paused, and expires about 15 minutes after the page closes. Returning to Library closes the embedded voice worker. Reopen the reader to start a new session.
+
+Kokoro audio with word times can also be generated in advance in the same languages. For an existing recording, select its language and chapter range under **Pair and create → Align recording**. Source installs need `python -m pip install ".[align]"`. The first run fetches a Whisper model. Matching uses the transcript and chapter text. Word highlights may skip unmatched words. Browser voices depend on the browser reporting word boundaries. Untimed audio needs alignment for word tracking.
 
 ### Fill missing text or narration
 
-- **Translate book** uses the active single-language book, the destination in **Pair and create**, and the model settings from the main window. Either language can be the starting point. The result is a new bilingual shelf entry. Use the main translator for exported files.
-- **Generate audiobook** reads whichever language you select in the active book. Choose Kokoro or OmniVoice. Install [Book2Speech](https://github.com/BKris2315/book2speech) and the desired engine separately. Use **Browse** for its command-line executable if it is outside PATH. Enter a supported Kokoro voice ID or an OmniVoice style, or leave the field blank for defaults. Model downloads and language support depend on your installation.
+- **Translate book** uses the active single-language book, the destination in **Pair and create**, and the model settings from the main window. Either language can be the starting point. The result is a new bilingual shelf entry. Use **Export book** to save it as a file.
+- **Generate audiobook** reads whichever language you select in the active book. Choose Kokoro or OmniVoice. Install [Book2Speech](https://github.com/BKris2315/book2speech) and the desired engine separately. Use **Browse** for its command-line executable if it is outside PATH. Pick a Kokoro voice from the list or enter an OmniVoice style, or leave the field blank for defaults. **Kokoro · word timing** adds word highlighting. Model downloads and language support depend on your installation.
 - **Attach manifest** uses audio already generated by Book2Speech. Generation runs once per reader chapter and caches WAV files by text and voice settings. Long books require substantial time and disk space. Completed chapters are saved as generation progresses. Previous files remain on disk.
 
 Catalogue searches send search terms to LibriVox. Gutenberg filtering runs locally after the first catalogue download. The app does not upload your book files to these catalogues. Downloads and generated narration are stored under the local shelf in `sources` and `narration`.

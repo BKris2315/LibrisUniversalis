@@ -1,22 +1,37 @@
 """Isolate blocking desktop jobs and their subprocesses from Qt."""
 
+from __future__ import annotations
+
 import multiprocessing
 import os
 import signal
 import subprocess
+from collections.abc import Callable, Iterable, Sequence
+from multiprocessing.connection import Connection
+from multiprocessing.context import SpawnProcess
+from typing import Any
+
+from .typedefs import Book, CatalogEntry, Progress
 
 
 class Work:
-    def __init__(self, function, *args, report=False):
+    """A function call that can be sent to a worker process."""
+
+    def __init__(
+        self, function: Callable[..., Any], *args: Any, report: bool = False
+    ) -> None:
+        """Store the call. ``report`` adds a ``progress`` argument to it."""
         self.function, self.args, self.report = function, args, report
 
-    def execute(self, progress):
+    def execute(self, progress: Callable[..., object] | None) -> Any:
+        """Make the call and return its result."""
         return self.function(
             *self.args, **({"progress": progress} if self.report else {})
         )
 
 
-def _child(pipe, job):
+def _child(pipe: Connection, job: Work) -> None:
+    """Run a job in the worker and send back messages and the result."""
     if os.name == "posix":
         os.setsid()
     with pipe:
@@ -27,7 +42,8 @@ def _child(pipe, job):
             pipe.send(("error", str(exc) or type(exc).__name__))
 
 
-def _stop(process):
+def _stop(process: SpawnProcess) -> None:
+    """Kill a worker together with the programs it started."""
     if not process.is_alive():
         return
     if os.name == "posix":
@@ -47,7 +63,15 @@ def _stop(process):
         process.kill()
 
 
-def run(job, progress, cancelled):
+def run(
+    job: Work, progress: Callable[..., object], cancelled: Callable[[], bool]
+) -> Any:
+    """Run a job in a separate process and return its result.
+
+    Raises:
+        InterruptedError: If ``cancelled`` returns true.
+        RuntimeError: If the job fails or the worker exits early.
+    """
     if cancelled():
         raise InterruptedError("Cancelled")
     ctx = multiprocessing.get_context("spawn")
@@ -83,8 +107,17 @@ def run(job, progress, cancelled):
             process.close()
 
 
-def narrate(book, lang, program, engine, voice, indices, progress):
-    from . import reader, catalog
+def narrate(
+    book: Book,
+    lang: str,
+    program: str,
+    engine: str,
+    voice: str,
+    indices: Iterable[int],
+    progress: Progress,
+) -> Book:
+    """Narrate chapters and save the shelf after each one."""
+    from . import catalog, reader
 
     for i in indices:
         catalog.generate(book, lang, program, engine, voice, progress, selected={i})
@@ -92,7 +125,14 @@ def narrate(book, lang, program, engine, voice, indices, progress):
     return book
 
 
-def lookup(entries, title, author, lang):
+def lookup(
+    entries: Sequence[CatalogEntry], title: str, author: str, lang: str
+) -> tuple[Sequence[CatalogEntry], tuple[list[dict[str, Any]], str]]:
+    """Find published editions, loading the Gutenberg catalogue if needed.
+
+    Returns:
+        The catalogue, then the results with a warning about failed sources.
+    """
     from . import catalog, published
 
     try:
@@ -103,7 +143,8 @@ def lookup(entries, title, author, lang):
     return data, published.find(title, author, lang, data)
 
 
-def words(fetch):
+def words(fetch: Work) -> dict[str, list[str]]:
+    """Fetch a word list and read it."""
     from .catalog import wordlist
 
     return wordlist(fetch.execute(None))

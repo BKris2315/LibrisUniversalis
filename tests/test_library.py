@@ -6,9 +6,9 @@ import time
 import unittest
 import wave
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from libris import catalog, reader
+from libris import catalog, live, reader
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -116,6 +116,67 @@ class CatalogTests(unittest.TestCase):
         with wave.open(str(next(self.root.rglob("chapter.wav"))), "rb") as f:
             self.assertEqual(f.getnframes(), 48)
 
+    def test_kokoro_language_and_voice(self):
+        class Started(Exception):
+            pass
+
+        for lang, voice, code, expected in (
+            ("en", "", "a", None),
+            ("en", "bf_emma", "b", "bf_emma"),
+            ("es", "", "e", "ef_dora"),
+            ("zh", "zm_yunxi", "z", "zm_yunxi"),
+        ):
+            with (
+                self.subTest(lang=lang, voice=voice),
+                patch("libris.catalog.subprocess.run", side_effect=Started) as run,
+            ):
+                book = {**self.book, "langs": [lang]}
+                with self.assertRaises(Started):
+                    catalog.generate(
+                        book, lang, "book2speech", "kokoro", voice, lambda m: None
+                    )
+                cmd = run.call_args.args[0]
+                self.assertEqual(cmd[cmd.index("--lang-code") + 1], code)
+                actual = cmd[cmd.index("--voice") + 1] if "--voice" in cmd else None
+                self.assertEqual(actual, expected)
+        for engine in ("kokoro", "timed"):
+            with self.assertRaisesRegex(ValueError, "OmniVoice"):
+                catalog.generate(
+                    {**self.book, "langs": ["hu"]},
+                    "hu",
+                    "book2speech",
+                    engine,
+                    "",
+                    lambda m: None,
+                )
+
+    def test_timed_narration_in_spanish(self):
+        self.book["langs"] = ["en", "es"]
+        self.book["chapters"][0]["rows"] = [["Hello.", "Hola.", True]]
+
+        def stub(args, **kwargs):
+            _, _, source, target, *options = args
+            self.assertEqual(json.loads(Path(source).read_bytes()), ["Hola."])
+            self.assertEqual(options, ["ef_dora", "e"])
+            Path(target).write_bytes(b"audio")
+            Path(target).with_suffix(".json").write_text("[[0, 0, 0, 1]]")
+            process = MagicMock()
+            process.__enter__.return_value = process
+            process.stdout = ["chunk 1 of 1\n"]
+            process.wait.return_value = 0
+            return process
+
+        with (
+            patch.object(catalog, "interpreter", return_value="python"),
+            patch("libris.catalog.subprocess.Popen", side_effect=stub),
+        ):
+            catalog.generate(
+                self.book, "es", "book2speech", "timed", "", lambda m: None
+            )
+        chapter = self.book["chapters"][0]
+        self.assertEqual(list(chapter["audio"]), ["es"])
+        self.assertEqual(chapter["timings"], {"es": [[0, 0, 0, 1]]})
+
     @patch(
         "libris.jobs.run", new=lambda job, progress, cancelled: job.execute(progress)
     )
@@ -187,4 +248,91 @@ class CatalogTests(unittest.TestCase):
         window.show_translator()
         self.assertEqual(window.pages.currentIndex(), 0)
         window.close()
+        app.processEvents()
+
+    @patch(
+        "libris.jobs.run", new=lambda job, progress, cancelled: job.execute(progress)
+    )
+    def test_export_book_dialog(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        from libris.gui import QApplication, Window
+        from libris.library import Library
+
+        app = QApplication.instance() or QApplication([])
+        window = Window()
+        dialog = Library(window)
+        self.addCleanup(window.close)
+        self.addCleanup(dialog.close)
+
+        def export(name, chosen="", answer=QMessageBox.StandardButton.No):
+            with (
+                patch(
+                    "libris.library.QFileDialog.getSaveFileName",
+                    return_value=(name and str(self.root / name), chosen),
+                ) as save,
+                patch(
+                    "libris.library.QMessageBox.question", return_value=answer
+                ) as question,
+            ):
+                dialog.export_book()
+                deadline = time.monotonic() + 8
+                while dialog.busy() and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(0.005)
+                self.assertFalse(dialog.busy())
+            return save, question
+
+        dialog.save(self.book)
+        export("one.txt")[0].assert_not_called()
+        self.assertIn("bilingual", dialog.status.text())
+        self.book.update(title='Day / "Día": 1', langs=["en", "es"])
+        self.book["chapters"][0]["rows"] = [["Hello.", "Hola.", True]]
+        dialog.save(self.book)
+        save, _ = export("")
+        suggested = save.call_args.args[2]
+        self.assertNotRegex(suggested, r'[\\/:*?"<>|]')
+        self.assertIn("en-es", suggested)
+        filters = save.call_args.args[3].split(";;")
+        chosen = next(f for f in filters if "*.txt" in f)
+
+        path = self.root / "Vol. 2.txt"
+        export("Vol. 2", chosen)[1].assert_not_called()
+        self.assertIn("Hello.\nHola.", path.read_text(encoding="utf-8"))
+        self.assertIn(str(path), dialog.status.text())
+        path.write_text("Old")
+        export("Vol. 2", chosen)[1].assert_called_once()
+        self.assertEqual(path.read_text(), "Old")
+        export("Vol. 2", chosen, QMessageBox.StandardButton.Yes)
+        self.assertIn("Hola.", path.read_text(encoding="utf-8"))
+        # The file dialog has already asked about a complete name.
+        path.write_text("Old")
+        export("Vol. 2.txt", chosen)[1].assert_not_called()
+        self.assertIn("Hola.", path.read_text(encoding="utf-8"))
+
+    def test_voice_choices(self):
+        from libris.gui import QApplication, Window
+        from libris.library import Library
+
+        app = QApplication.instance() or QApplication([])
+        self.book["langs"] = ["es", "hu"]
+        reader.publish(self.root, self.book)
+        window = Window()
+        dialog = Library(window)
+        self.addCleanup(window.close)
+        self.addCleanup(dialog.close)
+
+        def offered():
+            self.assertEqual(dialog.voice.currentText(), "")
+            return [dialog.voice.itemText(i) for i in range(dialog.voice.count())]
+
+        for lang, engine in (("hu", "omnivoice"), ("es", "timed")):
+            dialog.side.setCurrentIndex(dialog.side.findData(lang))
+            self.assertEqual(dialog.engine.currentData(), engine)
+            self.assertEqual(offered(), list(live.VOICES.get(lang, ())))
+        dialog.voice.setCurrentIndex(1)
+        dialog.engine.setCurrentIndex(dialog.engine.findData("omnivoice"))
+        self.assertEqual(offered(), [])
+        dialog.voice.setEditText("calm narrator")
+        self.assertEqual(dialog.voice.currentText(), "calm narrator")
         app.processEvents()

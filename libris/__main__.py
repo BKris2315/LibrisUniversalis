@@ -1,5 +1,10 @@
+"""Command line interface."""
+
+from __future__ import annotations
+
 import argparse
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from .books import OUTPUTS
@@ -7,7 +12,8 @@ from .core import Job, confirm_outputs, convert
 from .models import DEVICES, LANGUAGES, MODELS
 
 
-def main():
+def main() -> None:
+    """Parse the command line and run the chosen command."""
     parser = argparse.ArgumentParser(
         prog="libris", description="Translate a book into two reading editions."
     )
@@ -96,7 +102,8 @@ def main():
         launch()
     else:
 
-        def progress(done, total, msg):
+        def progress(done: int, total: int, msg: str) -> None:
+            """Redraw the progress line on stderr."""
             print(
                 f"\r{done}/{total} "
                 + (msg if "\n" not in msg else "Translating…")
@@ -106,7 +113,8 @@ def main():
                 flush=True,
             )
 
-        def ask_overwrite(paths):
+        def ask_overwrite(paths: Sequence[Path]) -> bool:
+            """Ask in the terminal before replacing existing editions."""
             print("Existing editions:", *paths, sep="\n", file=sys.stderr)
             print("Overwrite these files? [y/N] ", end="", file=sys.stderr, flush=True)
             return sys.stdin.readline().strip().lower() in {"y", "yes"}

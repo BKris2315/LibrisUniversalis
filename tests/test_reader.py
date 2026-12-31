@@ -93,7 +93,7 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual("\n\n".join(r[i] for r in rows), "\n\n".join(original))
 
     def test_native_epub_spine_and_deferred_sentences(self):
-        from libris import reader, catalog
+        from libris import catalog, reader
 
         path = self.root / "simple.epub"
         with ZipFile(path, "w") as z:

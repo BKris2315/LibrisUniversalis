@@ -1,5 +1,7 @@
 """Portable offline shelf exports and the standalone desktop reader."""
 
+from __future__ import annotations
+
 import json
 import os
 import shutil
@@ -11,14 +13,20 @@ from urllib.request import url2pathname
 from zipfile import ZipFile
 
 from . import reader
+from .typedefs import Progress
 
 
-def export(path, library=reader.LIBRARY, audio=True, progress=lambda message: None):
+def export(
+    path: Path,
+    library: Path = reader.LIBRARY,
+    audio: bool = True,
+    progress: Progress = lambda message: None,
+) -> Path:
     """Bundle shelf data with relative, de-duplicated audio references."""
     shelf = json.loads((library / "library.json").read_text(encoding="utf-8"))
     files = {}
 
-    def include(uri):
+    def include(uri: str) -> str:
         url = urlsplit(uri)
         if url.netloc or url.scheme not in ("", "file"):
             raise ValueError("Only local audio can be exported")
@@ -67,7 +75,8 @@ def export(path, library=reader.LIBRARY, audio=True, progress=lambda message: No
     return path
 
 
-def launch():
+def launch() -> None:
+    """Open the reader as an app window, or in the default browser."""
     index = reader.prepare()
     from .live import reader_url
 
