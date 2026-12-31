@@ -109,6 +109,14 @@ class Window(QWidget):
         heading.addWidget(label("LOCAL BOOK TRANSLATOR", "caption"))
         top.addLayout(heading)
         top.addStretch()
+        for text, action in [
+            ("LIBRARY", lambda: self.open_reader()),
+            ("READ FILE", lambda: self.open_reader(True)),
+        ]:
+            button = QPushButton(text)
+            button.setObjectName("mode")
+            button.clicked.connect(action)
+            top.addWidget(button)
         self.modes = QButtonGroup(self)
         for key in ("Light", "Dark"):
             button = QPushButton(key.upper())
@@ -280,6 +288,25 @@ class Window(QWidget):
         self.apply_mode(self.settings.value("theme", "dark"))
         screen = self.screen().availableGeometry()
         self.resize(min(1000, screen.width() - 40), min(848, screen.height() - 70))
+
+    def open_reader(self, choose=False):
+        from .reader import prepare
+
+        path = None
+        if choose:
+            filters = "Books (*.html " + " ".join("*." + fmt for fmt in INPUTS) + ")"
+            selected = QFileDialog.getOpenFileName(
+                self, "Read a book", self.folder.text(), filters
+            )[0]
+            if not selected:
+                return
+            path = Path(selected)
+        try:
+            index = prepare(path, self.source.currentData(), self.target.currentData())
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(index))):
+                raise RuntimeError(f"Open {index} in your browser.")
+        except Exception as error:
+            QMessageBox.warning(self, "Reader", str(error))
 
     def apply_mode(self, mode):
         dark = mode != "light"

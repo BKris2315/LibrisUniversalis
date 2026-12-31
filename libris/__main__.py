@@ -14,6 +14,24 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("gui")
     commands.add_parser("list")
+    reader = commands.add_parser("read", help="Open the local reading library")
+    reader.add_argument("path", nargs="?", type=Path)
+    reader.add_argument("--source", default="en")
+    reader.add_argument("--target", default="es")
+    reader.add_argument("--library", type=Path, default=argparse.SUPPRESS)
+    reader.add_argument("--manifest", type=Path, help="Book2Speech manifest.json")
+    reader.add_argument("--narration", help="Language of the chapter recordings")
+    reader.add_argument(
+        "--freedict", type=Path, help="FreeDict source archive for this direction"
+    )
+    reader.add_argument(
+        "--model",
+        choices=MODELS,
+        help="Translate reader rows while keeping any audio timings",
+    )
+    reader.add_argument("--device", choices=DEVICES, default="auto")
+    reader.add_argument("--weights", type=Path)
+    reader.add_argument("--no-open", action="store_true")
     sub = commands.add_parser("translate")
     sub.add_argument("path", type=Path)
     sub.add_argument("--source", required=True, choices=LANGUAGES)
@@ -40,6 +58,18 @@ def main():
             print(key, desc)
         for key, (name, _) in LANGUAGES.items():
             print(key, name)
+    elif command == "read":
+        import webbrowser
+        from .reader import prepare
+
+        no_open = args.pop("no_open")
+        try:
+            index = prepare(**args)
+        except Exception as error:
+            parser.exit(1, f"Could not load reader — {error}\n")
+        print(index)
+        if not no_open:
+            webbrowser.open(index.as_uri())
     elif command == "gui":
         from .gui import launch
 

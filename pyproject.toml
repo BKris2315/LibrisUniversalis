@@ -36,3 +36,6 @@ libris-gui = "libris.gui:launch"
 
 [tool.setuptools]
 packages = ["libris"]
+
+[tool.setuptools.package-data]
+libris = ["reader_assets/*"]

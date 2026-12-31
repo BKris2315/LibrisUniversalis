@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Libris Universalis · Reader</title>
+<style>@reader.css</style>
+<header>
+  <strong><b>LU</b> LIBRIS UNIVERSALIS</strong>
+  <select id="books" aria-label="Library"></select>
+  <button id="saved">Words</button>
+  <button id="theme">Dark</button>
+</header>
+<main>
+  <nav>
+    <button id="previous" aria-label="Previous chapter">←</button>
+    <select id="chapters" aria-label="Chapter"></select>
+    <button id="next" aria-label="Next chapter">→</button>
+    <select id="mode" aria-label="Reading mode"></select>
+    <button id="smaller">A−</button><button id="larger">A+</button>
+  </nav>
+  <div id="label"></div>
+  <h1 id="title"></h1>
+  <div id="note"></div>
+  <article></article>
+</main>
+<footer>
+  <select id="voice" aria-label="Narration"></select>
+  <button id="speak">Read aloud</button>
+  <audio controls preload="metadata"></audio>
+  <span id="status" role="status"></span>
+</footer>
+<dialog>
+  <form method="dialog"><button>Close</button></form>
+  <h2></h2>
+  <div id="info"></div>
+  <button id="save">Save word</button>
+</dialog>
+<script type="application/json" id="data">@library</script>
+<script>@reader.js</script>
+</html>

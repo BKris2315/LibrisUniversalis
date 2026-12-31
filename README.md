@@ -9,6 +9,17 @@ Try the [sample input](examples/story.txt) or download and open the [Spanish](ex
 
 [Linux executable and theme previews](docs/linux.md) · [Dark](docs/images/desktop-dark.png) · [Light](docs/images/desktop-light.png)
 
+## Read and listen
+
+Select **READ FILE** to open a book or a Libris bilingual HTML edition in your browser. **LIBRARY** reopens the local shelf. Try stacked or side-by-side text, save words and play a recording. The [reader guide](docs/reader.md) covers FreeDict, Book2Speech and synchronized EPUBs from Storyteller.
+
+From a source checkout with Libris installed, try a complete English and Spanish novel with both human narrations. This downloads the texts, dictionaries and about 170 MiB of audio.
+
+```sh
+python -m tools.jekyll --audio
+python -m libris read
+```
+
 ## Quick start
 
 Use Python 3.10 or newer in a virtual environment on Windows or Linux. See the [installation guide](docs/guide.md#install) for platform-specific commands and optional converters.
