@@ -6,11 +6,39 @@
 <style>@reader.css</style>
 <header>
   <strong><b>LU</b> LIBRIS UNIVERSALIS</strong>
+  <button id="home">← Files</button>
   <select id="books" aria-label="Library"></select>
   <button id="saved">Words</button>
   <button id="theme">Dark</button>
 </header>
-<main>
+<div id="files" hidden>
+  <div class="tools">
+    <h1>My library</h1>
+    <button id="add">+ Add files</button>
+    <input id="import" type="file" accept=".epub,.txt,.html,.htm,.zip,.json" multiple hidden>
+  </div>
+  <div class="tools">
+    <input type="search" id="search" placeholder="Search title, author or file name" aria-label="Search">
+    <select id="filter" aria-label="Filter">
+      <option value="all">All files</option><option value="recent">Started</option>
+      <option value="paired">Bilingual</option><option value="audio">With audio</option>
+    </select>
+    <select id="sort" aria-label="Sort by">
+      <option value="title">Name A–Z</option><option value="recent">Last opened</option>
+      <option value="added">Recently added</option><option value="author">Author</option>
+    </select>
+  </div>
+  <div class="fileRow headings"><span>Name</span><span>Language</span><span>Chapters</span><span>Progress</span></div>
+  <div id="list"></div>
+  <div id="summary" role="status"></div>
+  <div id="notice" role="alert"></div>
+  <details><summary>Import options</summary>
+    <p>Open EPUB, UTF-8 TXT, Libris bilingual HTML, or an exported Libris ZIP or library.json file. Imported copies stay on this device.</p>
+    <label>Text language <input id="source" size="4" maxlength="12" value="en"></label>
+    <label>Look up in <input id="target" size="4" maxlength="12" value="es"></label>
+  </details>
+</div>
+<main hidden>
   <nav>
     <button id="previous" aria-label="Previous chapter">←</button>
     <select id="chapters" aria-label="Chapter"></select>
@@ -22,8 +50,10 @@
   <h1 id="title"></h1>
   <div id="note"></div>
   <article></article>
+  <div class="tools end"><button id="prevEnd">← Previous chapter</button><button id="nextEnd">Next chapter →</button></div>
 </main>
-<footer>
+<footer hidden>
+  <button id="leave">Files</button>
   <select id="voice" aria-label="Narration"></select>
   <button id="speak">Read aloud</button>
   <audio controls preload="metadata"></audio>
@@ -37,4 +67,5 @@
 </dialog>
 <script type="application/json" id="data">@library</script>
 <script>@reader.js</script>
+<script>@files.js</script>
 </html>

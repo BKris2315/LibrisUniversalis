@@ -14,6 +14,13 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("gui")
     commands.add_parser("list")
+    commands.add_parser("library", help="Launch Libris Reader at the file list")
+    bundle = commands.add_parser(
+        "pack", help="Export the shelf for Libris Reader on another device"
+    )
+    bundle.add_argument("path", type=Path)
+    bundle.add_argument("--library", type=Path, default=argparse.SUPPRESS)
+    bundle.add_argument("--no-audio", dest="audio", action="store_false")
     reader = commands.add_parser("read", help="Open the local reading library")
     reader.add_argument("path", nargs="?", type=Path)
     reader.add_argument("--source", default="en")
@@ -58,6 +65,16 @@ def main():
             print(key, desc)
         for key, (name, _) in LANGUAGES.items():
             print(key, name)
+    elif command in ("library", "pack"):
+        from . import portable
+
+        try:
+            if command == "library":
+                portable.launch()
+            else:
+                print(portable.export(**args))
+        except Exception as error:
+            parser.exit(1, f"{error}\n")
     elif command == "read":
         import webbrowser
         from .reader import prepare

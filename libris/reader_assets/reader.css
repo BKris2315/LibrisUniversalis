@@ -52,3 +52,47 @@ form {float:right}
  button,select {font-size:13px; padding:9px}
  p {text-align:start}
 }
+[hidden]{display:none!important}
+#files {max-width:1120px; margin:auto; padding:24px clamp(14px,4vw,48px)}
+.tools {display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:22px}
+.tools h1 {margin:0 auto 0 0}
+#add {background:#f29258;color:#202d30}
+#files input:not([hidden]) {padding:10px;border:1.5px solid var(--ink);border-radius:4px;
+ background:var(--key);font:inherit;color:inherit;min-width:0}
+#search {flex:1; min-width:200px}
+.fileRow {display:grid;grid-template-columns:minmax(0,1fr) 120px 96px 104px 46px; gap:12px;
+ align-items:center; padding:12px 10px; border-bottom:1px solid color-mix(in srgb,var(--ink) 24%,transparent)}
+.headings {background:var(--panel); font-weight:bold; font-size:13px;border-block:1px solid var(--ink)}
+.fileRow button {border:none;background:none;box-shadow:none;padding:6px;text-align:left;overflow-wrap:anywhere}
+.fileRow button:first-child {font:600 17px/1.35 system-ui,sans-serif}
+.fileRow small {display:block; font:13px/1.55 monospace; color:var(--secondary);margin-top:4px}
+.fileRow:focus-within,.fileRow:not(.headings):hover {background:var(--mark)}
+.fileRow progress {width:100%;height:7px;display:block;accent-color:var(--secondary)}
+.fileRow button:last-child {font-size:20px;text-align:center}
+#summary,details {margin:18px 0;color:var(--secondary)}
+summary {cursor:pointer}
+#notice {color:var(--accent);white-space:pre-line}
+details label {display:inline-block;margin:10px 12px 0 0}
+details p {margin-top:12px;text-align:left}
+@media(max-width:740px) {
+  #search {flex-basis:100%}
+  #files select {flex:1; min-width:0}
+  .fileRow {grid-template-columns:auto 1fr 64px 32px;gap:6px;padding:12px 2px;font-size:12px}
+  .fileRow button:first-child {grid-column:1/4;padding:0}
+  .fileRow button:last-child {grid-column:4;grid-row:1/3}
+  .headings {display:none}
+  .fileRow>span:nth-child(3)::after {content:" ch."}
+  #books {order:10;max-width:100%;width:100%}
+  #files {padding-top:18px}
+  .tools {gap:8px;margin-bottom:16px}
+}
+.end {margin-top:32px; justify-content:space-between}
+@media(max-width:620px){
+  header {gap:8px;justify-content:space-between}
+  header strong {width:auto;font-size:12px}
+  header strong b {display:none}
+  header:has(#home:not([hidden])) strong {display:none}
+  footer {gap:7px}
+  #voice {max-width:calc(100% - 90px)}
+  .end button {flex:1}
+}

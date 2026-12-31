@@ -9,6 +9,10 @@ Try the [sample input](examples/story.txt) or download and open the [Spanish](ex
 
 [Linux executable and theme previews](docs/linux.md) · [Dark](docs/images/desktop-dark.png) · [Light](docs/images/desktop-light.png)
 
+## Standalone reader
+
+Run `libris-reader` or `python -m libris library` for a searchable file list. **Add files** imports books from the device. **Library → Export shelf** in the desktop translator prepares a ZIP for another computer or the Android reader. See the [Linux, Windows and Android guide](docs/standalone.md) and [file list preview](docs/images/reader-files.png).
+
 ## Read and listen
 
 Select **READ FILE** to open a book or a Libris bilingual HTML edition in your browser. Open **LIBRARY** to browse Project Gutenberg in two languages, check LibriVox recordings or find editions for a local file. Pair existing translations, translate missing text or generate narration with Book2Speech. **Word tools** manages dictionaries and thesauri. See the [library walkthrough](docs/reader.md#find-editions-and-recordings) and [desktop preview](docs/images/library.png).

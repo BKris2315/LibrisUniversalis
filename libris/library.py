@@ -173,7 +173,11 @@ class Library(QDialog):
         )
         self.shelf = choice()
         row(
-            layout, label("ACTIVE BOOK"), self.shelf, button("Read", self.read)
+            layout,
+            label("ACTIVE BOOK"),
+            self.shelf,
+            button("Read", self.read),
+            button("Export shelf", self.export_shelf),
         ).setStretch(1, 1)
         self.summary = label("", "hint")
         self.summary.setWordWrap(True)
@@ -456,6 +460,24 @@ class Library(QDialog):
         if not self.book():
             self.status.setText("Add a book to the library first.")
         return bool(self.book())
+
+    def export_shelf(self):
+        from .portable import export
+
+        if not self.need():
+            return
+        path = QFileDialog.getSaveFileName(
+            self,
+            "Export all shelf books, dictionaries and audio",
+            "Libris.zip",
+            "Libris archive (*.zip)",
+        )[0]
+        if path:
+            self.task(
+                "Packing the shelf for another device…",
+                lambda p: export(Path(path)),
+                lambda value: self.status.setText(f"Saved {value}"),
+            )
 
     def read(self):
         if self.need():

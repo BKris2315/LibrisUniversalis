@@ -196,8 +196,8 @@ function openChapter(i, restore=false) {
   if (!restore) Object.assign(position,{chapter:i,row:0,time:{}});
   chapter = book.chapters[i];
   $("#chapters").selectedIndex = i;
-  $("#previous").disabled = !i;
-  $("#next").disabled = i===book.chapters.length-1;
+  $("#prevEnd").disabled = $("#previous").disabled = !i;
+  $("#nextEnd").disabled = $("#next").disabled = i===book.chapters.length-1;
   $("#label").textContent = "CHAPTER "+(i+1)+" / "+book.chapters.length+"   ·   "+book.langs.join(" + ").toUpperCase();
   $("#title").textContent = chapter.title;
   $("#note").textContent = book.note || "Tap a word for its meaning.";
@@ -214,7 +214,13 @@ function openChapter(i, restore=false) {
 function openBook() {
   const key = $("#books").value;
   book = shelf.books[key];
+  $("#files").hidden=true;
+  $("main").hidden=$("footer").hidden=$("#home").hidden=$("#books").hidden=false;
+  state.last=key;
   position = state.positions[key] ??= {chapter:0,row:0,time:{}};
+  position.opened = Date.now();
+  if (!book.chapters[position.chapter]) position.chapter=0;
+  if (!book.chapters[position.chapter].rows[position.row]) position.row=0;
   const modes = $("#mode");
   modes.replaceChildren();
   if (book.langs.length>1) {
@@ -223,23 +229,11 @@ function openBook() {
   }
   book.langs.forEach((l,i) => modes.add(new Option(l.toUpperCase()+" only",i)));
   $("#chapters").replaceChildren(...book.chapters.map((c,i) => new Option((i+1)+" · "+c.title,i)));
+  if ([...modes.options].some(o=>o.value===position.mode)) modes.value=position.mode;
   openChapter(position.chapter,true);
 }
-$("#mode").onchange = render;
-$("#previous").onclick = () => openChapter(position.chapter-1);
-$("#next").onclick = () => openChapter(position.chapter+1);
+$("#mode").onchange = () => {position.mode=$("#mode").value; render();};
+$("#prevEnd").onclick = $("#previous").onclick = () => openChapter(position.chapter-1);
+$("#nextEnd").onclick = $("#next").onclick = () => openChapter(position.chapter+1);
 $("#chapters").onchange = () => openChapter($("#chapters").selectedIndex);
 $("#books").onchange = openBook;
-for (const [id,b] of Object.entries(shelf.books)) {
-  $("#books").add(new Option(b.langs.join(" + ").toUpperCase()+" · "+b.title,id));
-}
-if (shelf.current) {
-  $("#books").value = shelf.current;
-  openBook();
-} else {
-  $("nav").remove();
-  $("footer").remove();
-  $("#books").remove();
-  $("#title").textContent = "Your library is empty";
-  $("#note").textContent = "Choose READ FILE in Libris or run libris read with a book path.";
-}

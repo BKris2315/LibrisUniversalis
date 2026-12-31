@@ -33,6 +33,7 @@ libris = "libris.__main__:main"
 
 [project.gui-scripts]
 libris-gui = "libris.gui:launch"
+libris-reader = "libris.portable:launch"
 
 [tool.setuptools]
 packages = ["libris"]

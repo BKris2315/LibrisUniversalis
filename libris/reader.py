@@ -244,7 +244,7 @@ def publish(library, book=None, dictionaries=None):
     data.with_suffix(".tmp").write_text(payload, encoding="utf-8")
     data.with_suffix(".tmp").replace(data)
     html = (ASSETS / "index.html").read_text(encoding="utf-8")
-    for asset in ["reader.css", "reader.js"]:
+    for asset in ["reader.css", "reader.js", "files.js"]:
         html = html.replace("@" + asset, (ASSETS / asset).read_text(encoding="utf-8"))
     index = library / "index.html"
     index.write_text(

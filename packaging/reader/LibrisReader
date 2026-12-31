@@ -1,0 +1,9 @@
+#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+if [ -x ./LibrisUniversalis/LibrisUniversalis ]; then
+    exec ./LibrisUniversalis/LibrisUniversalis library
+fi
+if command -v libris-reader >/dev/null; then
+    exec libris-reader
+fi
+exec xdg-open ./LibrisReader.html
