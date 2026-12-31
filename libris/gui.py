@@ -18,12 +18,20 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QSizePolicy,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
+try:
+    from PySide6.QtWebEngineCore import QWebEngineSettings
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+except ImportError:
+    QWebEngineView = None
+
+from . import jobs
 from .books import CALIBRE_OUTPUTS, INPUTS, OUTPUTS
 from .core import Job, confirm_outputs, convert
 from .models import DEVICES, LANGUAGES, MODELS, external, ollama_tag
@@ -40,8 +48,10 @@ class Worker(QThread):
 
     def run(self):
         try:
-            self.paths = convert(
-                self.job, self.update.emit, self.isInterruptionRequested
+            self.paths = jobs.run(
+                jobs.Work(convert, self.job, report=True),
+                self.update.emit,
+                self.isInterruptionRequested,
             )
         except Exception as error:
             self.error = str(error) or type(error).__name__
@@ -92,7 +102,12 @@ class Window(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        outer.addWidget(scroll)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(scroll)
+        outer.addWidget(self.pages)
+        self.library = None
+        self.reader_page = None
+        self.speech_workers = []
         surface = QWidget()
         surface.setObjectName("surface")
         scroll.setWidget(surface)
@@ -289,31 +304,91 @@ class Window(QWidget):
         screen = self.screen().availableGeometry()
         self.resize(min(1000, screen.width() - 40), min(848, screen.height() - 70))
 
+    def show_translator(self):
+        self.pages.setCurrentIndex(0)
+
     def open_reader(self, choose=False):
+        from .library import Library
         from .reader import prepare
 
-        if not choose:
-            from .library import Library
-
-            Library(self).exec()
+        if self.worker and self.worker.isRunning():
+            self.status.setText("Stop translation before switching pages.")
             return
-        filters = "Books (*.html " + " ".join("*." + fmt for fmt in INPUTS) + ")"
-        selected = QFileDialog.getOpenFileName(
-            self, "Read a book", self.folder.text(), filters
-        )[0]
-        if not selected:
-            return
-        path = Path(selected)
-        try:
-            index = prepare(path, self.source.currentData(), self.target.currentData())
-            from .live import reader_url
+        if choose:
+            filters = "Books (*.html " + " ".join("*." + fmt for fmt in INPUTS) + ")"
+            selected = QFileDialog.getOpenFileName(
+                self, "Read a book", self.folder.text(), filters
+            )[0]
+            if not selected:
+                return
+        if self.library is None:
+            self.library = Library(self)
+            container = QScrollArea()
+            container.setWidgetResizable(True)
+            container.setWidget(self.library)
+            self.pages.addWidget(container)
+        else:
+            self.library.reload()
+            self.library.setStyleSheet(self.styleSheet() + self.library.library_style)
+        self.pages.setCurrentIndex(1)
+        if choose:
+            self.library.task(
+                "Reading book…",
+                jobs.Work(
+                    prepare,
+                    Path(selected),
+                    self.source.currentData(),
+                    self.target.currentData(),
+                ),
+                self.show_reader,
+            )
 
-            if not QDesktopServices.openUrl(
-                QUrl(reader_url(index, program=self.settings.value("speechPath", "")))
-            ):
-                raise RuntimeError(f"Open {index} in your browser.")
-        except Exception as error:
-            QMessageBox.warning(self, "Reader", str(error))
+    def show_reader(self, index, program=""):
+        from .live import reader_url
+
+        if QWebEngineView is None:
+            self.library.status.setText(
+                "Embedded reader needs Qt WebEngine. Install the updated gui extra or use libris-reader."
+            )
+            return
+        if self.reader_page is None:
+            self.reader_page = QWidget()
+            layout = QVBoxLayout(self.reader_page)
+            layout.setContentsMargins(0, 0, 0, 0)
+            back = QPushButton("← Library")
+            back.clicked.connect(self.leave_reader)
+            layout.addWidget(back, 0, Qt.AlignmentFlag.AlignLeft)
+            self.web = QWebEngineView()
+            self.web.settings().setAttribute(
+                QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True
+            )
+            self.web.settings().setAttribute(
+                QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False
+            )
+            layout.addWidget(self.web)
+            self.pages.addWidget(self.reader_page)
+        self.pages.setCurrentWidget(self.reader_page)
+        self.web.load(
+            QUrl(
+                reader_url(
+                    index,
+                    program=program or self.settings.value("speechPath", ""),
+                    on_start=self.speech_workers.append,
+                )
+            )
+        )
+
+    def stop_speech(self):
+        for process in self.speech_workers:
+            if process.poll() is None:
+                process.terminate()
+        self.speech_workers.clear()
+
+    def leave_reader(self):
+        self.stop_speech()
+        self.web.setUrl(QUrl("about:blank"))
+        self.library.reload()
+        self.pages.setCurrentIndex(1)
 
     def apply_mode(self, mode):
         dark = mode != "light"
@@ -384,7 +459,7 @@ class Window(QWidget):
     def translate(self):
         if self.worker and self.worker.isRunning():
             self.worker.requestInterruption()
-            self.status.setText("Stopping after the current operation…")
+            self.status.setText("Stopping…")
             self.start.setEnabled(False)
             return
         if not Path(self.path.text()).is_file():
@@ -444,11 +519,15 @@ class Window(QWidget):
         self.open.setVisible(not self.worker.error)
 
     def closeEvent(self, event):
-        if self.worker and self.worker.isRunning():
+        if self.library and self.library.busy():
+            self.library.stop()
+            event.ignore()
+        elif self.worker and self.worker.isRunning():
             self.worker.requestInterruption()
             self.status.setText("Stopping… Close again when stopped.")
             event.ignore()
         else:
+            self.stop_speech()
             event.accept()
 
 

@@ -4,7 +4,7 @@
 
 ## Install
 
-Upgrading an existing installation? Rerun the install command below to pick up the new DOCX writer and desktop bindings. Version 0.2.0 uses PySide6 Essentials for the desktop interface and introduces [new commercial use terms](licensing.md).
+Upgrading an existing installation? Rerun the install command below to pick up the new DOCX writer and desktop bindings. The desktop interface uses PySide6 with Qt WebEngine for reading in the same window. See the [commercial use terms](licensing.md).
 
 Use 64-bit Python 3.11 in the repository directory. The first installation includes PyTorch and can take several gigabytes. For NVIDIA acceleration, install the appropriate [PyTorch build](https://pytorch.org/get-started/locally/) inside the virtual environment before installing the app.
 
@@ -63,7 +63,7 @@ The CLI sends progress to standard error and prints the two finished paths to st
 
 Use `--resume` from the first run for long books. It stores **plaintext** source and translated sentences in `.libris.sqlite` in the output folder. Repeat the command with the same model, languages and output directory to reuse completed sentences. Use a fresh directory after changing server weights or replacing a local model. Without this option, repeated sentences are cached in memory for one job.
 
-In the GUI, check **Save plaintext pairs for resuming** before starting. Cancel takes effect between operations. The two finished books are written after translation completes. Changing the export format can reuse the same saved pairs.
+In the GUI, check **Save plaintext pairs for resuming** before starting. Cancel stops the local translation worker. Previously committed sentence pairs remain available when resuming is enabled. The two finished books are written after translation completes. Changing the export format can reuse the same saved pairs.
 
 Keep the output folder private for sensitive material. The cache can contain text from multiple books. After closing the app, you can remove `.libris.sqlite` if you no longer need to resume any of those jobs. This leaves exported editions intact.
 

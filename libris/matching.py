@@ -40,6 +40,9 @@ class Encoder:
     def embed(self, texts):
         import numpy as np
 
+        # Batch similar lengths to avoid padding dialogue to the longest paragraphs.
+        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        texts = [texts[i] for i in order]
         result = []
         for start in range(0, len(texts), 12):
             batch = self.tokenizer.encode_batch(texts[start : start + 12])
@@ -57,7 +60,7 @@ class Encoder:
                 (hidden * mask[:, :, None].astype(np.float32)).sum(1)
                 / mask.sum(1, keepdims=True)
             )
-        return unit(np.vstack(result).astype(np.float32))
+        return unit(np.vstack(result).astype(np.float32))[np.argsort(order)]
 
     def similarities(self, left, right):
         import numpy as np

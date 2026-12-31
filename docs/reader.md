@@ -1,12 +1,12 @@
 # Read and listen in Libris
 
-**READ FILE** imports a book and opens a local page in the default browser. Choose source and target languages in the desktop app first. Libris bilingual HTML already carries both languages. **LIBRARY** opens the catalogue and your shelf. The page works without a web server.
+**READ FILE** imports a book and opens it inside the desktop window. Use **← Library** to leave the reader, then **← Translator** to return to the translation form. Choose source and target languages in the desktop app first. Libris bilingual HTML already carries both languages. **LIBRARY** opens the catalogue and your shelf. The page works without a web server.
 
 Use **Stacked** for pairs, **Side by side** for longer paragraphs on wide screens, or show one language. Tap a word to look it up, then choose **Save word**. **Words** opens your list. A selection marks the last reading row. Browser storage remembers that row, chapter, chapter audio position, saved vocabulary, theme and font size when available. Moving the page, changing browsers or clearing site data may reset them.
 
 ## Find editions and recordings
 
-Open **LIBRARY** in the desktop app. Set **Source** and **Target**. The language selectors control discovery, and **Active book** selects the edition that will receive audio or supply text. **Read** opens it in your default browser.
+Open **LIBRARY** in the desktop app. Set **Source** and **Target**. The language selectors control discovery, and **Active book** selects the edition that will receive audio or supply text. **Read** opens it in the same window.
 
 ![Libris Library with English and Spanish LibriVox results](images/library.png)
 
@@ -23,16 +23,24 @@ For the supplied *Jekyll and Hyde* demo, **Find for active book** should surface
 1. In **Library → Add local file**, confirm the author and title. Enter the published title in the target language if known. With catalogue search enabled the app checks Gutenberg and LibriVox. Providing the alternate title also starts an edition search after those checks.
 2. Open **Editions** to refine the search or repeat it for another language. Try just the author if the titles differ. **Find editions** searches the local Gutenberg catalogue and queries Open Library. Online searches share search terms and language with the providers. Book text stays local.
 3. Choose **Download and pair** for a Gutenberg EPUB. **Open listing** opens a provider page. Check the language, edition and availability there. A loan may only work inside the provider's reader. Use **Pair local file** with an accessible unencrypted edition, including one obtained elsewhere.
-4. Confirm both starting chapters and the count. If both editions have a recognized prologue, the preview starts there. Check for additional introductions, volume breaks, omissions and appendices. Choose shorter ranges if chapter boundaries change.
+4. Confirm both starting chapters and the count. If both editions have a recognized prologue, the preview starts there and stops before recognized end matter such as a glossary. Libris also looks for plain chapter headings where “Chapter” and the number appear as separate paragraphs. To retry an earlier import, use **Pair and create → Pair chapters** on the two single-language shelf entries. This leaves the original imports unchanged. Chapters with attached audio keep their existing boundaries. Check for additional introductions, volume breaks, omissions and appendices. Choose shorter ranges if chapter boundaries change.
 5. For **Compare meaning**, install `python -m pip install ".[pair]"` in a source installation. The first run downloads about 122 MiB of [multilingual MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) files. The option defaults on when cached. The CPU model considers up to 128 tokens per paragraph. With this option off, pairing uses length alone.
 
-The matcher keeps paragraph order and can group up to three paragraphs on one side with one on the other. It preserves the wording on both sides. Pairing is approximate, particularly with abridged books or reordered scenes. The reader saves a new shelf entry for the selected range. **Pair and create → Translate book** remains available separately.
+With chapter matching, the matcher keeps paragraph order and can group up to three paragraphs on one side with one on the other. It preserves the wording on both sides. Pairing is approximate, particularly with abridged books or reordered scenes. The reader saves a new shelf entry for the selected range. **Pair and create → Translate book** remains available separately.
+
+### Books with missing or unreliable headings
+
+In the chapter preview, select **Match continuous text**. Libris suggests this when either edition has one section or the section counts differ by more than a factor of three. You can turn it on even if the chapter counts agree.
+
+Libris reads the body paragraphs of both editions in order, ignoring the chapter labels. It compares overlapping stretches of text and saves numbered sections, so one large document can be matched against many small chapters. **Compare meaning** works in this mode too. Check the beginning, middle and end of the result. Added introductions, abridgements and reordered passages can throw off the matches. Existing chapter recordings stay on the original editions because the section boundaries have changed.
+
+**Stop** interrupts the local worker handling a long import, download, match, translation or narration. Completed chapters may already be on the shelf. An external model server may continue processing a request after Libris disconnects.
 
 ### Listen as you read
 
 Launch the desktop reader with [Book2Speech](https://github.com/BKris2315/book2speech) and Kokoro installed in the same Python environment as each other. Put the Book2Speech command on PATH or select it under **Pair and create → Browse** before using **Read**. Select **EN · Kokoro live**, choose a US or UK voice and press **Play**. Use **Focus** to hide the contents. Change speed or pause from the playback bar.
 
-Inspired by [OpenReader](https://github.com/richardr1126/openreader), live playback generates short passages locally, preparing the next while you listen. The shared Kokoro model and selected voice download on first use and stay in the Hugging Face cache. Allow time for the initial download and CPU startup. A local worker keeps up to six audio snippets in memory and expires after 15 minutes of inactivity. Reopen from the desktop app to start a new session. Live playback does not save an audiobook.
+Inspired by [OpenReader](https://github.com/richardr1126/openreader), live playback generates short passages locally, preparing the next while you listen. The shared Kokoro model and selected voice download on first use and stay in the Hugging Face cache. Allow time for the initial download and CPU startup. A local worker keeps up to six audio snippets in memory and expires after 15 minutes of inactivity. Returning to Library closes the embedded voice worker. Reopen the reader to start a new session. Live playback does not save an audiobook.
 
 English Kokoro audio can also be generated in advance. For an existing recording, select its language and chapter range under **Pair and create → Align recording**. Source installs need `python -m pip install ".[align]"`. The first run fetches a Whisper model. Matching uses the transcript and chapter text. Word highlights may skip unmatched words. Browser voices depend on the browser reporting word boundaries. Untimed audio needs alignment for word tracking.
 
@@ -40,7 +48,7 @@ English Kokoro audio can also be generated in advance. For an existing recording
 
 - **Translate book** uses the active single-language book, the destination in **Pair and create**, and the model settings from the main window. Either language can be the starting point. The result is a new bilingual shelf entry. Use the main translator for exported files.
 - **Generate audiobook** reads whichever language you select in the active book. Choose Kokoro or OmniVoice. Install [Book2Speech](https://github.com/BKris2315/book2speech) and the desired engine separately. Use **Browse** for its command-line executable if it is outside PATH. Enter a supported Kokoro voice ID or an OmniVoice style, or leave the field blank for defaults. Model downloads and language support depend on your installation.
-- **Attach manifest** uses audio already generated by Book2Speech. Generation runs once per reader chapter and caches WAV files by text and voice settings. Long books require substantial time and disk space. Stop requests take effect between operations. The active audio links change only after a successful run. Previous files remain on disk.
+- **Attach manifest** uses audio already generated by Book2Speech. Generation runs once per reader chapter and caches WAV files by text and voice settings. Long books require substantial time and disk space. Completed chapters are saved as generation progresses. Previous files remain on disk.
 
 Catalogue searches send search terms to LibriVox. Gutenberg filtering runs locally after the first catalogue download. The app does not upload your book files to these catalogues. Downloads and generated narration are stored under the local shelf in `sources` and `narration`.
 

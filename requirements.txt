@@ -8,6 +8,8 @@ python-docx==1.2.0
 pysbd==0.3.4
 pypandoc_binary==1.17
 PySide6-Essentials==6.12.1
+PySide6-Addons==6.12.1
+PySide6-WebEngine==6.12.1.140
 torch==2.14.1
 transformers==5.20.2
 sentencepiece==0.2.3

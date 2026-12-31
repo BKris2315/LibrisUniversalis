@@ -13,7 +13,7 @@ from zipfile import ZipFile
 from . import reader
 
 
-def export(path, library=reader.LIBRARY, audio=True):
+def export(path, library=reader.LIBRARY, audio=True, progress=lambda message: None):
     """Bundle shelf data with relative, de-duplicated audio references."""
     shelf = json.loads((library / "library.json").read_text(encoding="utf-8"))
     files = {}
@@ -56,7 +56,10 @@ def export(path, library=reader.LIBRARY, audio=True):
                     json.dumps(shelf, ensure_ascii=False, separators=(",", ":")),
                 )
                 for source, name in files.items():
-                    archive.write(source, name)
+                    with source.open("rb") as src, archive.open(name, "w") as dest:
+                        while block := src.read(1024 * 1024):
+                            progress(f"Packing {name}…")
+                            dest.write(block)
         except Exception:
             out.close()
             path.unlink(missing_ok=True)

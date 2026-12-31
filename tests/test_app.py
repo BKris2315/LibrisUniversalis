@@ -241,6 +241,9 @@ class BookTests(unittest.TestCase):
         self.assertEqual(second.read_text(), "Another job")
 
     @patch("libris.models.transformer")
+    @patch(
+        "libris.jobs.run", new=lambda job, progress, cancelled: job.execute(progress)
+    )
     def test_overwrite_dialog(self, load):
         from PySide6.QtCore import QSettings, QTimer
 
@@ -391,6 +394,9 @@ class BookTests(unittest.TestCase):
         self.assert_no_gpu_memory(translate, "Hello")
 
     @patch("libris.models.transformer")
+    @patch(
+        "libris.jobs.run", new=lambda job, progress, cancelled: job.execute(progress)
+    )
     def test_gui(self, load):
         from libris.gui import QApplication, Window
 

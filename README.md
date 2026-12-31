@@ -11,7 +11,7 @@ Try the [sample input](examples/story.txt) or download and open the [Spanish](ex
 
 ## Read an existing translation
 
-Open **Library → Editions** and search by translated title, author and language. Download an available Gutenberg EPUB, open a library listing or pair a local edition. Optional multilingual MiniLM compares paragraph meaning on your CPU. The original, the paired edition and any machine translation remain separate.
+Open **Library → Editions** and search by translated title, author and language. Download an available Gutenberg EPUB, open a library listing or pair a local edition. Optional multilingual MiniLM compares paragraph meaning on your CPU. Choose **Match continuous text** for editions with missing or inconsistent chapter headings. The original, the paired edition and any machine translation remain separate.
 
 The desktop reader can [narrate English on demand](docs/reader.md#listen-as-you-read) using Book2Speech and Kokoro. Select a voice, choose a passage and press Play. A highlight follows the current word.
 
@@ -23,7 +23,7 @@ Run `libris-reader` or `python -m libris library` for a searchable file list. **
 
 ## Read and listen
 
-Select **READ FILE** to open a book or a Libris bilingual HTML edition in your browser. Open **LIBRARY** to browse Project Gutenberg in two languages, check LibriVox recordings or find editions for a local file. Pair existing translations, translate missing text or generate narration with Book2Speech. **Word tools** manages dictionaries and thesauri. See the [library walkthrough](docs/reader.md#find-editions-and-recordings) and [desktop preview](docs/images/library.png).
+Translator, Library and Reader share one desktop window. Select **READ FILE** to open a book or a Libris bilingual HTML edition. Open **LIBRARY** to browse Project Gutenberg in two languages, check LibriVox recordings or find editions for a local file. Pair existing translations, translate missing text or generate narration with Book2Speech. **Word tools** manages dictionaries and thesauri. See the [library walkthrough](docs/reader.md#find-editions-and-recordings) and [desktop preview](docs/images/library.png).
 
 From a source checkout with Libris installed, try a complete English and Spanish novel with both human narrations. This downloads the texts, dictionaries and about 170 MiB of audio.
 

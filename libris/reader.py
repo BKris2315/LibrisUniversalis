@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import posixpath
+import re
 import tarfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -141,6 +142,75 @@ def overlays(path, library):
             }
 
 
+def recover_chapters(chapters):
+    """Recover plain-text headings, including books imported before this fix."""
+    result = []
+    for original in chapters:
+        rows = original["rows"]
+        if (
+            original.get("audio")
+            or original.get("timings")
+            or any(len(r) > 3 for r in rows)
+        ):
+            result.append(original)
+            continue
+        starts = [i for i, r in enumerate(rows) if not i or r[2]] + [len(rows)]
+        blocks = [rows[a:b] for a, b in zip(starts, starts[1:])]
+        texts = [" ".join(r[0] for r in group) for group in blocks]
+        headings = {}
+        for i, t in enumerate(texts):
+            if (
+                t.casefold() == "chapter"
+                and i + 1 < len(texts)
+                and re.fullmatch(r"\d{1,4}|[IVXLCDM]+", texts[i + 1])
+            ):
+                headings[i] = ("Chapter " + texts[i + 1], 2)
+            elif re.fullmatch(r"chapter (?:\d{1,4}|[ivxlcdm]+)", t, re.I):
+                headings[i] = (t, 1)
+        # A lone reference is weak evidence, especially in a contents page.
+        if len(headings) < 2 or len(blocks) < 3 * len(headings):
+            result.append(original)
+            continue
+        front = set(texts[: min(headings)])
+        current = chapter(original["title"])
+        skip = 0
+        for i, t in enumerate(texts):
+            if i < skip:
+                continue
+            if i in headings:
+                title, used = headings[i]
+                # Promote a subtitle only if confirmed by the contents list.
+                if (
+                    i + used < len(texts)
+                    and title.split()[-1] + " " + texts[i + used] in front
+                ):
+                    title += " · " + texts[i + used]
+                    used += 1
+            elif t.casefold() in (
+                "prologue",
+                "epilogue",
+                "glossary",
+                "appendix",
+                "acknowledgments",
+                "contents",
+            ):
+                title, used = t, 1
+            elif t.startswith("GLOSSARY "):
+                title, used = "Glossary", 0
+            else:
+                current["rows"].extend(blocks[i])
+                continue
+            if current["rows"]:
+                result.append(current)
+            skip = i + used
+            current = chapter(title)
+            if not used:
+                current["rows"].extend(blocks[i])
+        if current["rows"]:
+            result.append(current)
+    return result
+
+
 def load_book(path, source, target, library):
     if path.suffix.lower() in (".html", ".htm"):
         return bilingual(path)
@@ -162,7 +232,7 @@ def load_book(path, source, target, library):
         "title": info.title,
         "author": info.author,
         "langs": [source],
-        "chapters": [c for c in chapters if c["rows"]],
+        "chapters": recover_chapters([c for c in chapters if c["rows"]]),
         "lookup": target,
     }
 

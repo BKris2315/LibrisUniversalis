@@ -116,6 +116,9 @@ class CatalogTests(unittest.TestCase):
         with wave.open(str(next(self.root.rglob("chapter.wav"))), "rb") as f:
             self.assertEqual(f.getnframes(), 48)
 
+    @patch(
+        "libris.jobs.run", new=lambda job, progress, cancelled: job.execute(progress)
+    )
     def test_desktop_results(self):
         from libris.gui import QApplication, Window
         from libris.library import Library, Mapping
@@ -160,3 +163,28 @@ class CatalogTests(unittest.TestCase):
         preview.close()
         dialog.close()
         window.close()
+
+    def test_in_window_navigation_and_continuous_option(self):
+        from libris.gui import QApplication, Window
+        from libris.library import Mapping
+
+        app = QApplication.instance() or QApplication([])
+        window = Window()
+        window.open_reader()
+        self.assertEqual(window.pages.currentIndex(), 1)
+        self.assertIs(window.library.window(), window)
+        dialog = Mapping(
+            window.library,
+            self.book["chapters"],
+            self.book["chapters"],
+            "Pair chapters",
+        )
+        self.assertTrue(dialog.continuous.isChecked())
+        self.assertIsNone(dialog.mapping)
+        dialog.continuous.setChecked(False)
+        self.assertEqual(dialog.mapping, [(0, self.book["chapters"][0])])
+        dialog.close()
+        window.show_translator()
+        self.assertEqual(window.pages.currentIndex(), 0)
+        window.close()
+        app.processEvents()

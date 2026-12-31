@@ -26,8 +26,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import catalog, reader
-from .books import INPUTS, metadata
+from . import catalog, jobs, reader
+from .jobs import Work
+from .books import INPUTS
 from .gui import label, menu
 from .models import LANGUAGES, external
 
@@ -71,7 +72,12 @@ class Task(QThread):
 
     def run(self):
         try:
-            self.result = self.job(self.progress)
+            if isinstance(self.job, Work):
+                self.result = jobs.run(
+                    self.job, self.progress, self.isInterruptionRequested
+                )
+            else:
+                self.result = self.job(self.progress)
             self.progress("Done")
         except Exception as e:
             self.error = str(e) or type(e).__name__
@@ -87,7 +93,9 @@ class Mapping(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(
             QLabel(
-                "Only the selected chapters will be used. Check both starts and the last match."
+                "Check the first and last match. Use continuous text if chapter breaks differ."
+                if isinstance(right[0], dict)
+                else "Check both starts and the last recording before downloading."
             )
         )
         self.left, self.right, self.count = QSpinBox(), QSpinBox(), QSpinBox()
@@ -106,6 +114,10 @@ class Mapping(QDialog):
         if isinstance(right[0], dict):
             from .matching import paths
 
+            self.continuous = QCheckBox(
+                "Match continuous text · ignore chapters in both books"
+            )
+            layout.addWidget(self.continuous)
             self.semantic = QCheckBox(
                 "Compare meaning with multilingual MiniLM · 122 MiB on first use"
             )
@@ -119,28 +131,28 @@ class Mapping(QDialog):
         self.left.setRange(1, len(left))
         self.right.setRange(1, len(right))
         self.count.setRange(1, min(len(left), len(right)))
+        count = self.count.maximum()
         if isinstance(right[0], dict):
-
-            def prologue(chapters):
-                return next(
-                    (
-                        i
-                        for i, c in enumerate(chapters, 1)
-                        if re.search(
-                            r"\b(prologue|eloszo|prologo|prolog)\b",
-                            catalog.fold(c["title"]),
-                        )
-                    ),
-                    None,
-                )
-
-            starts = prologue(left), prologue(right)
-            if all(starts):
-                self.left.setValue(starts[0])
-                self.right.setValue(starts[1])
-        self.count.setValue(self.count.maximum())
+            i, j, count = catalog.story_range(left, right)
+            self.left.setValue(i + 1)
+            self.right.setValue(j + 1)
+            self.continuous.setChecked(
+                min(len(left), len(right)) == 1
+                or max(len(left), len(right)) > 3 * min(len(left), len(right))
+            )
+        self.count.setValue(count)
 
         def refresh():
+            if isinstance(right[0], dict):
+                whole = self.continuous.isChecked()
+                for spin in (self.left, self.right, self.count):
+                    spin.setEnabled(not whole)
+                if whole:
+                    self.mapping = None
+                    preview.setPlainText(
+                        "Both books will be matched from beginning to end in short overlapping sections. This works with missing or inconsistent headings. Extra introductions and omitted scenes can affect alignment. Original recordings stay with their source books."
+                    )
+                    return
             i, j = self.left.value() - 1, self.right.value() - 1
             self.count.setMaximum(min(len(left) - i, len(right) - j))
             self.mapping = [(i + n, right[j + n]) for n in range(self.count.value())]
@@ -151,21 +163,21 @@ class Mapping(QDialog):
                 )
             )
 
+        if isinstance(right[0], dict):
+            self.continuous.toggled.connect(refresh)
         for spin in (self.left, self.right, self.count):
             spin.valueChanged.connect(refresh)
         refresh()
 
 
-class Library(QDialog):
+class Library(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
         self.host = parent
         self.setWindowTitle("Libris Universalis · Library")
         self.setObjectName("window")
         self.resize(980, 740)
-        self.setStyleSheet(
-            parent.styleSheet()
-            + """
+        self.library_style = """
         QTabWidget::pane {border:1px solid #888888;padding:12px}
         QListWidget {border:1px solid #808080;border-radius:6px;outline:0}
         QListWidget::item {padding:6px}
@@ -173,7 +185,7 @@ class Library(QDialog):
         QTabBar::tab {padding:12px 18px;font-weight:bold}
         QTabBar::tab:selected {border-bottom:3px solid #27bcb3}
         """
-        )
+        self.setStyleSheet(parent.styleSheet() + self.library_style)
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 18)
         root.setSpacing(14)
@@ -193,6 +205,7 @@ class Library(QDialog):
         ]
         row(
             layout,
+            button("← Translator", self.host.show_translator),
             label("LIBRARY", "title"),
             label("SOURCE"),
             self.lang[0],
@@ -418,17 +431,11 @@ class Library(QDialog):
     def busy(self):
         return self.worker is not None
 
-    def reject(self):
-        if self.busy():
-            self.stop()
-        else:
-            super().reject()
-
     def stop(self):
         if self.worker:
             self.worker.requestInterruption()
             self.cancel.setEnabled(False)
-            self.status.setText("Stopping after the current operation…")
+            self.status.setText("Stopping…")
 
     def task(self, message, job, done):
         if self.busy():
@@ -565,7 +572,7 @@ class Library(QDialog):
         if path:
             self.task(
                 "Packing the shelf for another device…",
-                lambda p: export(Path(path)),
+                lambda p: export(Path(path), progress=p),
                 lambda value: self.status.setText(f"Saved {value}"),
             )
 
@@ -574,12 +581,7 @@ class Library(QDialog):
             book = self.book()
 
             def launch(index):
-                from .live import reader_url
-
-                if not QDesktopServices.openUrl(
-                    QUrl(reader_url(index, program=self.program.text().strip()))
-                ):
-                    self.status.setText(str(index))
+                self.host.show_reader(index, self.program.text().strip())
 
             self.task(
                 "Opening reader…",
@@ -597,12 +599,6 @@ class Library(QDialog):
         if not path:
             return
         a, b = self.codes()
-
-        def load(progress):
-            reader.LIBRARY.mkdir(parents=True, exist_ok=True)
-            book = reader.load_book(Path(path), a, b, reader.LIBRARY)
-            book["author"] = metadata(Path(path)).author
-            return book
 
         def review(book):
             if not book["chapters"]:
@@ -647,7 +643,11 @@ class Library(QDialog):
             if check.isChecked():
                 self.use_title()
 
-        self.task("Reading local book…", load, review)
+        self.task(
+            "Reading local book…",
+            Work(reader.load_book, Path(path), a, b, reader.LIBRARY),
+            review,
+        )
 
     def use_title(self):
         if not self.need():
@@ -707,7 +707,7 @@ class Library(QDialog):
         else:
             self.task(
                 "Loading Gutenberg catalogue…",
-                lambda p: catalog.gutenberg(refresh),
+                Work(catalog.gutenberg, refresh),
                 display,
             )
 
@@ -734,7 +734,7 @@ class Library(QDialog):
         a, b = self.codes()
         self.task(
             "Downloading and reading EPUB…",
-            lambda p: catalog.edition(x, [a, b][i], [b, a][i]),
+            Work(catalog.edition, x, [a, b][i], [b, a][i]),
             self.save,
         )
 
@@ -781,7 +781,7 @@ class Library(QDialog):
         self.show_audio([])
         self.task(
             "Checking LibriVox…",
-            lambda p: catalog.recordings(term, author),
+            Work(catalog.recordings, term, author),
             self.source_results if reference else self.show_audio,
         )
 
@@ -882,28 +882,25 @@ class Library(QDialog):
             if dialog.exec() and self.replace_audio(lang):
                 self.task(
                     "Fetching audio…",
-                    lambda p: catalog.attach_recording(book, lang, dialog.mapping, p),
+                    Work(
+                        catalog.attach_recording,
+                        book,
+                        lang,
+                        dialog.mapping,
+                        report=True,
+                    ),
                     self.save,
                 )
 
-        self.task("Loading chapter list…", lambda p: catalog.tracks(item["id"]), review)
+        self.task("Loading chapter list…", Work(catalog.tracks, item["id"]), review)
 
     def find_editions(self):
-        from .published import find
 
         title = self.foreign_title.text()
         author = self.writer.text()
         lang = self.foreign_lang.currentData()
         entries = self.catalogue
         self.hits.clear()
-
-        def search(p):
-            try:
-                data = entries or catalog.gutenberg()
-            except (OSError, ValueError) as exc:
-                hits, warning = find(title, author, lang, [])
-                return [], (hits, f"Gutenberg unavailable ({exc}). " + warning)
-            return data, find(title, author, lang, data)
 
         def done(result):
             self.catalogue, (self.found, warning) = result
@@ -920,7 +917,11 @@ class Library(QDialog):
             )
             self.tabs.setCurrentWidget(self.edition_page)
 
-        self.task("Looking up published editions…", search, done)
+        self.task(
+            "Looking up published editions…",
+            Work(jobs.lookup, entries, title, author, lang),
+            done,
+        )
 
     def open_listing(self):
         if self.hits.currentRow() >= 0:
@@ -954,7 +955,7 @@ class Library(QDialog):
             lang = self.foreign_lang.currentData()
             self.task(
                 "Downloading published EPUB…",
-                lambda p: catalog.edition(entry, lang, base["langs"][0]),
+                Work(catalog.edition, entry, lang, base["langs"][0]),
                 lambda other: self.review_pair(base, other),
             )
 
@@ -972,8 +973,8 @@ class Library(QDialog):
         if file:
             self.task(
                 "Reading second edition…",
-                lambda p: reader.load_book(
-                    Path(file), lang, base["langs"][0], reader.LIBRARY
+                Work(
+                    reader.load_book, Path(file), lang, base["langs"][0], reader.LIBRARY
                 ),
                 lambda other: self.review_pair(base, other),
             )
@@ -983,12 +984,13 @@ class Library(QDialog):
             self.status.setText("Choose a readable edition in a different language.")
             return
         self.save(other)
+        base = {**base, "chapters": reader.recover_chapters(base["chapters"])}
         dialog = Mapping(self, base["chapters"], other["chapters"], "Pair editions")
         if dialog.exec():
             semantic = dialog.semantic.isChecked()
             self.task(
                 "Aligning existing editions…",
-                lambda p: catalog.pair(base, other, dialog.mapping, semantic, p),
+                Work(catalog.pair, base, other, dialog.mapping, semantic, report=True),
                 self.save,
             )
 
@@ -999,12 +1001,14 @@ class Library(QDialog):
             )
             return
         a, b = self.book(), self.books[self.other.currentData()]
+        a = {**a, "chapters": reader.recover_chapters(a["chapters"])}
+        b = {**b, "chapters": reader.recover_chapters(b["chapters"])}
         dialog = Mapping(self, a["chapters"], b["chapters"], "Pair chapters")
         if dialog.exec():
             semantic = dialog.semantic.isChecked()
             self.task(
                 "Matching paragraphs…",
-                lambda p: catalog.pair(a, b, dialog.mapping, semantic, p),
+                Work(catalog.pair, a, b, dialog.mapping, semantic, report=True),
                 self.save,
             )
 
@@ -1040,7 +1044,7 @@ class Library(QDialog):
             return
         self.task(
             "Loading translation model…",
-            lambda p: catalog.translate(book, target, model, device, path, p),
+            Work(catalog.translate, book, target, model, device, path, report=True),
             ready,
         )
 
@@ -1119,7 +1123,7 @@ class Library(QDialog):
             book = copy.deepcopy(self.book())
             self.task(
                 "Preparing Whisper word alignment…",
-                lambda p: align(book, lang, indices, p),
+                Work(align, book, lang, indices, report=True),
                 self.save,
             )
 
@@ -1138,19 +1142,17 @@ class Library(QDialog):
         voice = self.voice.text().strip()
         book = copy.deepcopy(self.book())
 
-        def render(progress):
-            for i in indices:
-                catalog.generate(
-                    book, lang, program, engine, voice, progress, selected={i}
-                )
-                reader.publish(reader.LIBRARY, book)
-            return book
-
         def completed(book):
             self.save(book)
             self.side.setCurrentIndex(self.side.findData(lang))
 
-        self.task("Starting Book2Speech…", render, completed)
+        self.task(
+            "Starting Book2Speech…",
+            Work(
+                jobs.narrate, book, lang, program, engine, voice, indices, report=True
+            ),
+            completed,
+        )
 
     def lexicon(self, thesaurus):
         code = self.direction.currentData()
@@ -1175,16 +1177,16 @@ class Library(QDialog):
                 f"Installed {len(words):,} entries for {key}. Reopen the reader."
             )
 
-        self.task("Loading word list…", lambda p: catalog.wordlist(fetch()), done)
+        self.task("Loading word list…", Work(jobs.words, fetch), done)
 
     def free(self):
         a, b = self.direction.currentData().split("-")
-        self.install(self.lexicon(False), lambda: catalog.freedict(a, b))
+        self.install(self.lexicon(False), Work(catalog.freedict, a, b))
 
     def english(self):
         url = "https://raw.githubusercontent.com/LibreOffice/dictionaries/master/en/th_en_US_v2.dat"
         self.install(
-            "synonyms-en", lambda: catalog.download(url, catalog.CACHE / "en.dat")
+            "synonyms-en", Work(catalog.download, url, catalog.CACHE / "en.dat")
         )
 
     def import_words(self, thesaurus):
@@ -1195,7 +1197,7 @@ class Library(QDialog):
             "Word lists (*.json *.dat *.tar.xz *.tar.gz *.tar.bz2)",
         )[0]
         if path:
-            self.install(self.lexicon(thesaurus), lambda: Path(path))
+            self.install(self.lexicon(thesaurus), Work(Path, path))
 
     def clear_words(self, thesaurus):
         key = self.lexicon(thesaurus)

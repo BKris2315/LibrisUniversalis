@@ -232,9 +232,149 @@ def remap_times(chapter, rows, index, language):
     ]
 
 
-def pair(a, b, mapping, semantic=False, progress=lambda message: None):
+def story_range(left, right):
+    """Suggest zero-based starts and a count, leaving manual overrides available."""
+
+    def prologue(chapters):
+        return next(
+            (
+                i
+                for i, c in enumerate(chapters)
+                if re.search(r"\b(prologue|eloszo|prologo|prolog)\b", fold(c["title"]))
+            ),
+            None,
+        )
+
+    i, j = prologue(left), prologue(right)
+    if i is None or j is None:
+        return 0, 0, min(len(left), len(right))
+
+    def length(chapters, start):
+        for k, c in enumerate(chapters[start + 1 :], 1):
+            if re.match(
+                r"^(glossary|contents|table of contents|tartalomjegyzek|szoszedet|acknowledgments|about the author)\b",
+                fold(c["title"]),
+            ):
+                return k
+        return len(chapters) - start
+
+    return i, j, min(length(left, i), length(right, j))
+
+
+def _passages(book):
+    # Bound even an entire book pasted into one paragraph. Keep short paragraphs intact.
+    result = []
+    for chapter in book["chapters"]:
+        for paragraph in paragraphs(chapter):
+            start = 0
+            while len(paragraph) - start > 620:
+                end = paragraph.rfind(" ", start + 310, start + 620)
+                if end < 0:
+                    end = start + 620
+                result.append(paragraph[start:end])
+                start = end + int(paragraph[end] == " ")
+            if start < len(paragraph):
+                result.append(paragraph[start:])
+    return result
+
+
+def continuous(a, b, semantic=False, progress=lambda message: None):
+    """Match overlapping windows of text independently of source chapter boundaries."""
+    from bisect import bisect_left
+    from itertools import accumulate
+
     if len(a["langs"]) != 1 or len(b["langs"]) != 1 or a["langs"] == b["langs"]:
         raise ValueError("Choose two single-language editions in different languages.")
+    left, right = _passages(a), _passages(b)
+    if not left or not right:
+        raise ValueError("Both editions need readable text.")
+    encoder = None
+    if semantic:
+        from .matching import Encoder
+
+        progress("Loading multilingual MiniLM…")
+        encoder = Encoder()
+    x, y = [list(accumulate(map(len, side), initial=0)) for side in (left, right)]
+    i = j = 0
+    chapters = []
+    # Only commit the leading part of each window. Lookahead lets the next
+    # window start on a matched boundary instead of a fixed paragraph number.
+    while i < len(left) and j < len(right):
+        progress(f"Matching text · {100 * (i + j) // (len(left) + len(right))}%")
+
+        def fraction(offset, lengths):
+            return (
+                lengths[min(offset + 96, len(lengths) - 1)] - lengths[offset]
+            ) / max(1, lengths[-1] - lengths[offset])
+
+        share = min(fraction(i, x), fraction(j, y))
+
+        def window(offset, side, lengths):
+            if share >= 1:
+                return side[offset:]
+            end = bisect_left(
+                lengths,
+                lengths[offset] + share * (lengths[-1] - lengths[offset]),
+                offset + 1,
+            )
+            return side[offset : min(end, len(side) - 1)]
+
+        # Avoid exhausting one side before the other, even for extreme layouts.
+        if min(len(left) - i, len(right) - j) == 1:
+            l, r = left[i:], right[j:]
+        else:
+            l, r = window(i, left, x), window(j, right, y)
+
+        def pack(items, limit):
+            if len(items) <= limit:
+                return items
+            stride = math.ceil(len(items) / limit)
+            return [
+                "\n\n".join(items[k : k + stride]) for k in range(0, len(items), stride)
+            ]
+
+        l, r = pack(l, 3 * len(r)), pack(r, 3 * len(l))
+        rows = align(l, r, encoder.similarities(l, r) if encoder else None)
+        if share < 1 and min(len(left) - i, len(right) - j) > 1:
+            rows = rows[: max(1, len(rows) * 2 // 3)]
+        i += sum(row[0].count("\n\n") + 1 for row in rows)
+        j += sum(row[1].count("\n\n") + 1 for row in rows)
+        chapters.append(
+            {"title": f"Section {len(chapters) + 1}", "rows": rows, "audio": {}}
+        )
+    if i != len(left) or j != len(right):
+        raise ValueError("Could not match the entire text.")
+    return {
+        "title": a["title"] + " / " + b["title"],
+        "author": a.get("author", ""),
+        "langs": a["langs"] + b["langs"],
+        "chapters": chapters,
+        "note": "Continuous text · approximate matches",
+    }
+
+
+def pair(a, b, mapping, semantic=False, progress=lambda message: None):
+    if mapping is None:
+        return continuous(a, b, semantic, progress)
+    if len(a["langs"]) != 1 or len(b["langs"]) != 1 or a["langs"] == b["langs"]:
+        raise ValueError("Choose two single-language editions in different languages.")
+    # Check every selection before spending time running the encoder.
+    pairs = []
+    for i, right in mapping:
+        left = a["chapters"][i]
+        x, y = paragraphs(left), paragraphs(right)
+        if (
+            not x
+            or not y
+            or len(x) * len(y) > 200000
+            or max(len(x), len(y)) > 3 * min(len(x), len(y))
+        ):
+            raise ValueError(
+                f"Check match {len(pairs) + 1} before pairing. "
+                f"Paragraph counts differ or exceed the alignment limit for “{left['title']}” ({len(x)}) and “{right['title']}” ({len(y)}). "
+                "Adjust the chapter range or choose Match continuous text."
+            )
+        pairs.append((left, right, x, y))
     chapters = []
     encoder = None
     if semantic:
@@ -242,14 +382,8 @@ def pair(a, b, mapping, semantic=False, progress=lambda message: None):
 
         progress("Loading multilingual MiniLM…")
         encoder = Encoder()
-    for i, right in mapping:
-        progress(f"Pairing chapter {len(chapters) + 1} of {len(mapping)}")
-        left = a["chapters"][i]
-        x, y = paragraphs(left), paragraphs(right)
-        if len(x) * len(y) > 200000 or max(len(x), len(y)) > 3 * min(len(x), len(y)):
-            raise ValueError(
-                "Chapter too large or uneven to pair reliably. Choose closer chapter boundaries."
-            )
+    for left, right, x, y in pairs:
+        progress(f"Pairing chapter {len(chapters) + 1} of {len(pairs)}")
         rows = align(x, y, encoder.similarities(x, y) if encoder else None)
         timings = {}
         for index, (original, lang) in enumerate(

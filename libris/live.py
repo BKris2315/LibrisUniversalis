@@ -44,7 +44,7 @@ def interpreter(program=""):
     return next((str(p) for p in choices if p.is_file()), shutil.which("python"))
 
 
-def reader_url(index, fragment="", program=""):
+def reader_url(index, fragment="", program="", on_start=None):
     url = index.as_uri()
     python = interpreter(program)
     if python:
@@ -61,6 +61,8 @@ def reader_url(index, fragment="", program=""):
             server.stdout.close()
             if greeting.startswith("live="):
                 fragment = fragment + "&" + greeting
+                if on_start:
+                    on_start(server)
         except OSError:
             pass
     return url + ("#" + fragment if fragment else "")
