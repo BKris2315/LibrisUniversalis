@@ -244,7 +244,7 @@ class NovelTests(PairCase):
         wrong = self.check(
             self.chapters,
             preface + self.chapters,
-            ["en 1 / de 1", *(f"en {n} / de {n + 1}" for n in range(2, 9))],
+            [f"en {n} / de {n + 1}" for n in range(1, 9)],
         )
         self.assertLess(max(wrong[1:]), 0.05)
 
@@ -304,6 +304,78 @@ class NovelTests(PairCase):
             )
         self.assertEqual([self.wrong(c) for c in book["chapters"]], [0] * 8)
         self.assertFalse(any(r[1] for r in book["chapters"][3]["rows"]))
+
+
+class ChapterStartTests(PairCase):
+    CONTENTS = ("CONTENTS", "PROLOGUE: Dragonmount", "1 An Empty Road", "GLOSSARY")
+
+    def test_front_matter_does_not_take_the_first_sentences(self):
+        for seed in range(1, 4):
+            with self.subTest(seed=seed):
+                chapters = novel(2, 80, named=0.3, seed=seed)
+                en, de = side(chapters, 0, 1), side(chapters, 1, 1)
+                a = edition("en", ["THE EYE", *self.CONTENTS], *en)
+                b = edition("de", ["DAS AUGE"], *de)
+                for left, right in ((a, b), (b, a)):
+                    book = self.pair(left, right)
+                    for n in (1, 2):
+                        for row, column in ((0, 0), (0, 1), (-1, 0), (-1, 1)):
+                            original = (left, right)[column]["chapters"][n]["rows"]
+                            self.assertIn(
+                                original[row][0],
+                                book["chapters"][n]["rows"][row][column],
+                            )
+
+    def test_extra_first_sentence_stays_in_its_chapter(self):
+        chapters = novel(2, 80)
+        first, second = side(chapters, 1, 1)
+        extra = "Das Rad der Zeit dreht sich, und niemand kann es halten."
+        b = edition("de", first, [extra, *second])
+        for n, c in enumerate(b["chapters"]):
+            c["audio"] = {"de": f"file:///de{n}.mp3"}
+        book = self.pair(edition("en", *side(chapters, 0, 1)), b)
+        found = [any(extra in r[1] for r in c["rows"]) for c in book["chapters"]]
+        self.assertEqual(found, [False, True])
+        self.assertEqual(
+            [c["audio"] for c in book["chapters"]], [c["audio"] for c in b["chapters"]]
+        )
+
+    def test_free_translation_between_two_matches(self):
+        left = bitext.split(["He came in. It was a dark day. She left."])
+        right = bitext.split(["Er kam rein. Es regnete stark. Sie ging."])
+        # The middle sentences have nothing in common, according to the encoder.
+        vectors = {
+            s.text: vector
+            for side, middle in ((left, 1), (right, 3))
+            for s, vector in zip(side, np.eye(4, dtype=np.float32)[[0, middle, 2]])
+        }
+        links = bitext.match(
+            left, right, lambda texts: np.array([vectors[t] for t in texts])
+        )
+        self.assertEqual(links, [(n, n + 1, n, n + 1) for n in range(3)])
+
+    def test_lone_sentences_between_matches_are_reunited(self):
+        before, after = (0, 1, 0, 1), (3, 4, 3, 4)
+        for name, gap, lengths, expected in (
+            ("one each", [(1, 3, 1, 2), (3, 3, 2, 3)], (50, 50), None),
+            (
+                "pair",
+                [(1, 2, 1, 1), (2, 3, 1, 1), (3, 3, 1, 3)],
+                (50, 50),
+                (1, 3, 1, 3),
+            ),
+            ("too long", [(1, 3, 1, 1), (3, 3, 1, 3)], (50, 200), None),
+            ("one side", [(1, 3, 1, 1)], (50, 50), None),
+        ):
+            with self.subTest(name=name):
+                links = [before, *gap, after]
+                sizes = [np.full(4, float(n)) for n in lengths]
+                self.assertEqual(
+                    bitext.reunite(links, sizes, 1.0),
+                    [before, expected, after] if expected else links,
+                )
+        many = [before, (1, 4, 1, 1), (4, 4, 1, 4), (4, 5, 4, 5)]
+        self.assertEqual(bitext.reunite(many, [np.full(5, 50.0)] * 2, 1.0), many)
 
 
 class RecordingTests(PairCase):

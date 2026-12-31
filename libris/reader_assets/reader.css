@@ -43,6 +43,8 @@ audio {width:min(380px,100%);height:40px}
 dialog {width:min(480px,95vw); max-height:72vh; color:inherit; background:var(--paper); border:2px solid; box-shadow:5px 5px}
 dialog::backdrop {background:#16273066}
 form {float:right}
+#meaningLabel {display:block; clear:both; font-size:14px}
+#meaningLabel[hidden] {display:none}
 #info {white-space:pre-line; margin:20px auto; font-size:17px}
 #info div {border-top:1px dotted; padding:12px 0}
 #save,#speak {background:#f29258; color:#21292c}

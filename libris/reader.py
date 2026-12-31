@@ -9,6 +9,7 @@ import posixpath
 import re
 import tarfile
 import xml.etree.ElementTree as ET
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -364,25 +365,75 @@ def attach(book: Book, manifest: Path, lang: str) -> None:
         c["audio"][lang] = track.as_uri()
 
 
+# Basic words that the Hungarian FreeDict lists leave out.
+BASIC_HUNGARIAN = """you: te, ti, ön, maga|he: ő|she: ő|it: az, ez|we: mi|they: ők|me: engem, nekem|
+him: őt, neki|her: őt, neki|us: minket, nekünk|them: őket, nekik|my: enyém|your: tied|his: övé|
+their: övék|at: nál, nél, ban, ben|for: ért, nak, nek, számára|from: ból, ből, tól, től, ról, ről|
+to: hoz, hez, höz, nak, nek|of: nak a, nek a, ról, ről|with: val, vel|in: ban, ben|on: on, en, ön, rajta|
+into: ba, be|than: mint|when: amikor, mikor|who: aki, ki|which: amely, amelyik, melyik|
+what: mi, mit, amit|where: hol, ahol|why: miért|how: hogyan, hogy|because: mert|though: bár, noha, habár|
+although: bár, habár|anything: bármi, semmi|something: valami|nothing: semmi|everything: minden|
+anyone: bárki, senki|someone: valaki|everyone: mindenki|no one: senki|another: másik, még egy|
+few: kevés, néhány|once: egyszer, valaha|should: kellene|would: volna|hundred: száz|afraid: fél, ijedt|
+cannot: nem tud, nem lehet|never: soha, sosem|without: nélkül, anélkül|together: össze, együtt|
+not: nem, ne|from there: onnan|whereto: hova, hová|is not: nincs, sincs|existing: lévő"""
+
+
 def dictionary(path: Path) -> dict[str, list[str]]:
     """Read headwords and translations from a FreeDict archive."""
-    words = {}
+    words: dict[str, list[str]] = {}
     with tarfile.open(path) as tar:
-        f = tar.extractfile(
-            next(x for x in tar if x.isfile() and x.name.endswith(".tei"))
-        )
-        for _, entry in ET.iterparse(f):
+        member = next(x for x in tar if x.isfile() and x.name.endswith(".tei"))
+        languages = Path(member.name).stem.split("-")
+        hungarian = [lang == "hun" for lang in languages] if "hun" in languages else []
+        for _, entry in ET.iterparse(tar.extractfile(member)):
             if entry.tag.split("}")[-1] != "entry":
                 continue
             key = entry.findtext("{*}form/{*}orth")
             if key:
-                values = words.setdefault(key.strip().lower(), [])
+                key = key.strip()
+                if hungarian:
+                    key = _hungarian_entry(key, hungarian[0]).removeprefix("to ")
+                values = words.setdefault(key.lower(), [])
                 for q in entry.findall('.//{*}cit[@type="trans"]/{*}quote'):
                     value = "".join(q.itertext()).strip()
-                    if value and value not in values and len(values) < 8:
+                    if hungarian:
+                        value = _hungarian_entry(value, hungarian[-1])
+                    if value and value not in values:
                         values.append(value)
             entry.clear()
-    return {k: v for k, v in words.items() if v}
+    if hungarian:
+        for line in BASIC_HUNGARIAN.split("|"):
+            english, *others = (x.strip() for x in line.replace(":", ",").split(","))
+            for other in others:
+                key, value = (other, english) if hungarian[0] else (english, other)
+                values = words.setdefault(key, [])
+                if value not in values:
+                    values.append(value)
+        # These lists are unsorted. Common words are short and translate many
+        # others, so "house" shows "ház" before "nézőtér".
+        uses = Counter(value for values in words.values() for value in values)
+
+        def rank(value: str) -> tuple[bool, float]:
+            size = len(value.removeprefix("to "))
+            return value.count(" ") > 1, -(uses[value] ** 0.5) / max(1, size) ** 2
+
+        for values in words.values():
+            values.sort(key=rank)
+    return {k: v[: 12 if hungarian else 8] for k, v in words.items() if v}
+
+
+def _hungarian_entry(text: str, hungarian: bool) -> str:
+    """Repair a word from the Hungarian FreeDict lists.
+
+    They write ő and ű in an old encoding, and list English forms together, as
+    in "to begin, began, begun" or "wolf, wolves".
+    """
+    text = text.replace("`", "'")
+    if hungarian:
+        return text.translate(str.maketrans("ôûõũÔÛÕŨ", "őűőűŐŰŐŰ"))
+    forms = re.fullmatch(r"((?:to )?[\w-]+)(?:, [\w/-]+){1,2}", text)
+    return forms[1] if forms else text
 
 
 def publish(
@@ -444,6 +495,19 @@ def remove(library: Path, key: str) -> None:
     _write_shelf(library, shelf)
 
 
+def set_meaning(library: Path, lang: str) -> None:
+    """Choose the language of word meanings. Empty follows the book."""
+    data = library / "library.json"
+    if not data.exists():
+        publish(library)
+    shelf = json.loads(data.read_text(encoding="utf-8"))
+    if shelf.get("meaning", "") != lang:
+        shelf["meaning"] = lang
+        # The reader drops its own older choice when this number changes.
+        shelf["meaningChange"] = shelf.get("meaningChange", 0) + 1
+        _write_shelf(library, shelf)
+
+
 def _write_shelf(library: Path, shelf: dict[str, Any]) -> Path:
     """Save the shelf data and rebuild the reader page."""
     data = library / "library.json"
@@ -455,6 +519,7 @@ def _write_shelf(library: Path, shelf: dict[str, Any]) -> Path:
 
 ASSET_NAMES = (
     "reader.css",
+    "words.js",
     "reader.js",
     "live.js",
     "files.js",

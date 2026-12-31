@@ -30,31 +30,45 @@ $("#larger").onclick = () => { state.size = Math.min(34,state.size+2); appearanc
 $("#smaller").onclick = () => { state.size = Math.max(15,state.size-2); appearance(); };
 appearance();
 
+const languageNames=new Intl.DisplayNames(["en"],{type:"language"});
+function languageName(code) {
+  try { return languageNames.of(code); } catch { return code.toUpperCase(); }
+}
+// The last choice counts, whether made here or in the desktop library.
+function chosenMeaning() {
+  return state.meaning?.change===(shelf.meaningChange || 0) ?
+    state.meaning.language : shelf.meaning || "";
+}
 function lookup(word, side) {
-  const lang = book.langs[side], target = book.langs[1-side] || book.lookup;
-  const pair = lang.split("-")[0]+"-"+target;
-  const key = word.toLocaleLowerCase();
-  let values = shelf.words[pair]?.[key];
-  let label = pair.toUpperCase();
-  if (!Array.isArray(values)) {
-    const reverse = shelf.words[pair.split("-").reverse().join("-")];
-    if (reverse) {
-      values = [];
-      for (const [head, meanings] of Object.entries(reverse)) {
-        if (meanings.some(value => value.toLowerCase()===key)) values.push(head);
-        if (values.length===6) break;
-      }
-      if (values.length) label += " · Reverse matches";
-      else values = null;
-    }
-  }
-  const meaning = Array.isArray(values) ? values.join(" · ") :
-    (shelf.words[pair] ? "No local entry" : "No dictionary installed for this direction. Open Library → Word meanings to install one.");
+  const lang=book.langs[side].split("-")[0];
+  const installed=[...new Set(Object.keys(shelf.words).filter(k=>!k.startsWith("synonyms-"))
+    .map(k=>k.split("-")).filter(k=>k.includes(lang)).map(([a,b])=>a===lang ? b : a))];
+  let usual=(book.langs[1-side] || book.lookup || "").split("-")[0];
+  if (!usual || usual===lang) usual=installed[0] || "";
+  const chosen=chosenMeaning();
+  const target=chosen && chosen!==lang ? chosen : usual;
+  const choices=[...new Set([target,...installed,usual])].filter(x=>x && x!==usual)
+    .sort((a,b)=>languageName(a).localeCompare(languageName(b)));
+  $("#meaning").replaceChildren(...usual ? [new Option(languageName(usual)+" (automatic)","")] : [],
+    ...choices.map(x=>new Option(languageName(x),x)));
+  $("#meaning").value=target===usual ? "" : target;
+  $("#meaning").onchange=()=>{
+    state.meaning={change:shelf.meaningChange || 0,language:$("#meaning").value};
+    persist();
+    lookup(word,side);
+  };
+  $("#meaningLabel").hidden=!target;
+  const found=translations(word,lang,target,shelf.words);
+  const lines=(found || []).map(([head,values])=>
+    (head===plainWord(word) ? "" : head+": ")+values.join(" · "));
+  if (!found) lines.push("No "+languageName(lang)+" → "+(target ? languageName(target) : "other language")+
+    " dictionary installed. Add one in Library → Word meanings.");
+  else if (!found.length) lines.push("Not in the dictionary.");
+  for (const [head,values] of synonyms(word,lang,shelf.words))
+    lines.push("\nSynonyms"+(head===plainWord(word) ? "" : " of "+head)+"\n"+values.join(" · "));
   $("h2").textContent = word;
-  $("#info").textContent = label+"\n"+meaning;
-  const synonyms = shelf.words["synonyms-"+lang.split("-")[0]]?.[key];
-  if (Array.isArray(synonyms)) $("#info").textContent += "\n\nSynonyms\n"+synonyms.join(" · ");
-  const id = pair + "/" + key;
+  $("#info").textContent = lines.join("\n");
+  const id = lang+"-"+target+"/"+plainWord(word);
   $("#save").hidden = false;
   $("#save").textContent = state.words[id] ? "Remove word" : "Save word";
   $("#save").onclick = () => {
@@ -63,11 +77,22 @@ function lookup(word, side) {
     persist();
     dialog.close();
   };
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
 }
+// The page behind an open dialog belongs to the dialog element.
+function outside(event) {
+  const box=dialog.getBoundingClientRect();
+  return event.target===dialog && (event.clientX<box.left || event.clientX>box.right ||
+    event.clientY<box.top || event.clientY>box.bottom);
+}
+// Selecting text may end outside the box, so the press must start there too.
+let pressedOutside=false;
+dialog.onpointerdown = event => { pressedOutside=outside(event); };
+dialog.onclick = event => { if (pressedOutside && outside(event)) dialog.close(); };
 $("#saved").onclick = () => {
   $("h2").textContent = "Saved words";
   $("#save").hidden = true;
+  $("#meaningLabel").hidden = true;
   const entries = Object.values(state.words);
   $("#info").textContent = entries.length ? "" : "Tap a word while reading to save it.";
   for (const text of entries.reverse()) {

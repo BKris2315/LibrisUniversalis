@@ -11,6 +11,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from itertools import groupby
 
 import numpy as np
 
@@ -27,10 +28,12 @@ GROUPS = ((1, 1), (1, 2), (2, 1), (1, 3), (3, 1), (2, 2), (1, 4), (4, 1))
 MERGE = 0.04  # Cost of each further sentence in a match.
 UNKNOWN = 0.3  # Distance if a sentence has nothing to compare except its length.
 WINDOW = 600  # Sentences matched at once.
+BORDER = 20  # Skipped sentences that two chapters starting together make up for.
 MARGIN = 80  # How far a match may be from the outline, in sentences.
 
 # Sentence ranges that belong together: start and end on each side.
 Link = tuple[int, int, int, int]
+Borders = tuple[dict[int, int], dict[int, int]]
 
 
 @dataclass(frozen=True)
@@ -115,6 +118,7 @@ def link(
     skip: float,
     corridor: tuple[np.ndarray, np.ndarray] | None = None,
     end: int | None = None,
+    borders: Borders = ({}, {}),
 ) -> list[Link]:
     """Find the cheapest way to walk through both texts in order.
 
@@ -127,6 +131,7 @@ def link(
         corridor: First and last place on the right for each sentence on the left.
         end: First place on the right where the walk may stop. None means that it
             covers the whole text.
+        borders: Places on each side where a chapter starts, with its length.
     """
     rows, columns = (len(x) for x in lengths)
     costs = {}
@@ -151,6 +156,23 @@ def link(
     step = np.full((rows + 1, columns + 1), -2, dtype=np.int8)
     offsets = skip * np.arange(columns + 1)
     best[0] = offsets
+    starts = np.array(list(borders[1]), dtype=int)
+    sizes = np.array(list(borders[1].values()), dtype=float)
+
+    def bonus(size: int) -> np.ndarray:
+        # Short chapters are weak evidence. They would attract any other one.
+        return skip * np.minimum(BORDER, np.minimum(size, sizes) / 4)
+
+    def spread(costs: np.ndarray, choice: np.ndarray) -> np.ndarray:
+        # Skips on the right stay within this row. A running minimum covers them.
+        level = np.minimum.accumulate(costs - offsets)
+        skipped = level < costs - offsets
+        choice[skipped] = -2
+        return np.where(skipped, level + offsets, costs)
+
+    if 0 in borders[0]:
+        best[0, starts] -= bonus(borders[0][0])
+        best[0] = spread(best[0], step[0])
     for i in range(1, rows + 1):
         current = best[i - 1] + skip
         choice = np.full(columns + 1, -1, dtype=np.int8)
@@ -161,11 +183,10 @@ def link(
             better = candidate < current[n:]
             current[n:][better] = candidate[better]
             choice[n:][better] = k
-        # Skips on the right stay within this row. A running minimum covers them.
-        level = np.minimum.accumulate(current - offsets)
-        skipped = level < current - offsets
-        best[i] = np.where(skipped, level + offsets, current)
-        choice[skipped] = -2
+        best[i] = spread(current, choice)
+        if i in borders[0]:
+            best[i, starts] -= bonus(borders[0][i])
+            best[i] = spread(best[i], choice)
         step[i] = choice
     links = []
     i, j = rows, columns
@@ -207,6 +228,7 @@ def match(
     right: Sequence[Sentence],
     embed: Callable[[list[str]], np.ndarray] | None = None,
     progress: Callable[[float], object] = lambda share: None,
+    borders: Borders = ({}, {}),
 ) -> list[Link]:
     """Match two texts of any length.
 
@@ -215,6 +237,8 @@ def match(
         right: Sentences of the second edition.
         embed: Turns texts into vectors that are close for similar meanings.
         progress: Receives the finished share.
+        borders: Sentences on each side that start a chapter, with the number of
+            sentences in it. Chapters tend to start together, but need not.
     """
     texts = [[s.text for s in side] for side in (left, right)]
     lengths = [np.array([len(t) for t in side], dtype=np.float32) for side in texts]
@@ -263,12 +287,35 @@ def match(
             skip,
             limits,
             end,
+            (
+                {k - i: n for k, n in borders[0].items() if i <= k <= a},
+                {k - j: n for k, n in borders[1].items() if j <= k <= b},
+            ),
         )
         if a < len(left):
             # The end of a window is cut off at an arbitrary place.
             found = [x for x in found if x[1] <= WINDOW * 2 // 3]
         result.extend((p + i, q + i, r + j, s + j) for p, q, r, s in found)
         i, j = result[-1][1], result[-1][3]
+    return reunite(result, lengths, ratio)
+
+
+def reunite(
+    links: Sequence[Link], lengths: Sequence[np.ndarray], ratio: float
+) -> list[Link]:
+    """Match lone sentences that face each other between two matches.
+
+    A free translation can look unrelated, but nothing else fits into its place.
+    """
+    result: list[Link] = []
+    for whole, group in groupby(links, lambda x: x[1] > x[0] and x[3] > x[2]):
+        parts = list(group)
+        a, b, c, d = parts[0][0], parts[-1][1], parts[0][2], parts[-1][3]
+        if not whole and 0 < b - a <= 2 and 0 < d - c <= 2:
+            x, y = lengths[0][a:b].sum() * ratio, lengths[1][c:d].sum()
+            if max(x, y) < 2 * min(x, y):
+                parts = [(a, b, c, d)]
+        result.extend(parts)
     return result
 
 

@@ -169,3 +169,26 @@ def words(fetch: Work) -> dict[str, list[str]]:
     from .catalog import wordlist
 
     return wordlist(fetch.execute(None))
+
+
+def dictionaries(
+    first: str, second: str, progress: Progress
+) -> dict[str, dict[str, list[str]]]:
+    """Download the dictionaries between two languages, in both directions."""
+    from .catalog import freedict
+    from .reader import dictionary
+
+    result = {}
+    for source, target in ((first, second), (second, first)):
+        progress(f"Downloading {source.upper()} → {target.upper()}…")
+        try:
+            path = freedict(source, target)
+        except ValueError as e:
+            # One direction is enough, because lookup also searches backwards.
+            error = e
+            continue
+        progress(f"Reading {source.upper()} → {target.upper()}…")
+        result[f"{source}-{target}"] = dictionary(path)
+    if not result:
+        raise error
+    return result

@@ -206,6 +206,26 @@ class CatalogTests(LibraryCase):
                 [x["id"] for x in jobs.recordings("Stevenson")], ["1", "2", "3"]
             )
 
+    def test_dictionaries_in_both_directions(self):
+        def run(missing):
+            def fetch(source, target):
+                if f"{source}-{target}" in missing:
+                    raise ValueError(f"No {source}-{target}")
+                return Path(f"{source}-{target}")
+
+            with (
+                patch.object(catalog, "freedict", fetch),
+                patch.object(reader, "dictionary", lambda path: {path.name: ["x"]}),
+            ):
+                return jobs.dictionaries("en", "hu", lambda text: None)
+
+        first, second = {"en-hu": {"en-hu": ["x"]}}, {"hu-en": {"hu-en": ["x"]}}
+        self.assertEqual(run([]), {**first, **second})
+        self.assertEqual(run(["hu-en"]), first)
+        self.assertEqual(run(["en-hu"]), second)
+        with self.assertRaisesRegex(ValueError, "No "):
+            run(["en-hu", "hu-en"])
+
     def test_primary_first(self):
         self.book["langs"] = ["en", "es"]
         self.book["chapters"][0]["rows"] = [["Hello.", "Hola.", True]]
@@ -402,7 +422,7 @@ class WindowTests(LibraryCase):
                 [self.settings.value(k) for k in ("primary", "secondary")], expected
             )
         self.assertIn("GERMAN", dialog.create.slots[0].heading.text())
-        self.assertIn("GERMAN → SPANISH", dialog.words.lines[0][0].text())
+        self.assertEqual(dialog.words.key(), "de-es")
 
     def test_swap(self):
         dialog, slots = self.dialog, self.dialog.create.slots
@@ -534,6 +554,94 @@ class WindowTests(LibraryCase):
                 self.assertEqual(dialog.book()["langs"], ["es", "en"])
                 self.assertEqual(dialog.book()["chapters"][0]["rows"], [expected])
                 narrate.assert_called_once_with("es")
+
+    def test_word_list_choice(self):
+        words = self.dialog.words
+        self.assertFalse(words.delete.isEnabled())
+        for source, target, key, enabled in (
+            ("en", "hu", "en-hu", True),
+            ("en", "en", "en-en", False),
+            ("en", "synonyms", "synonyms-en", True),
+            ("es", "synonyms", "synonyms-es", False),
+            ("es", "en", "es-en", True),
+        ):
+            words.source.setCurrentIndex(words.source.findData(source))
+            words.target.setCurrentIndex(words.target.findData(target))
+            self.assertEqual(words.key(), key)
+            self.assertEqual(words.get.isEnabled(), enabled, key)
+
+    def test_install_and_remove_word_lists(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        dialog, words = self.dialog, self.dialog.words
+
+        def names():
+            return [
+                words.lists.item(i).text().split("\n")[0]
+                for i in range(words.lists.count())
+            ]
+
+        lists = {
+            "es-en": {"casa": ["house"]},
+            "en-es": {"house": ["casa"], "a": ["un"]},
+        }
+        with patch.object(jobs, "dictionaries", return_value=lists) as fetch:
+            words.download()
+            self.wait()
+        self.assertEqual(fetch.call_args.args, ("es", "en"))
+        self.assertEqual(names(), ["English → Spanish", "Spanish → English"])
+        self.assertIn("2 words", words.lists.item(0).text())
+        self.assertEqual(words.get.text(), "Download again")
+
+        thesaurus = self.root / "en.dat"
+        thesaurus.write_text("UTF-8\nbook|1\n(noun)|volume\n", encoding="utf-8")
+        words.source.setCurrentIndex(words.source.findData("en"))
+        words.target.setCurrentIndex(words.target.findData("synonyms"))
+        with patch.object(catalog, "download", return_value=thesaurus):
+            words.download()
+            self.wait()
+        self.assertIn("English synonyms", names())
+
+        path = self.root / "own.json"
+        words.target.setCurrentIndex(words.target.findData("hu"))
+        for content, message in (
+            ("{}", "No readable"),
+            ('{"Dog": "kutya"}', "Installed"),
+        ):
+            path.write_text(content, encoding="utf-8")
+            with patch(
+                "libris.page_words.QFileDialog.getOpenFileName",
+                return_value=(str(path), ""),
+            ):
+                words.load()
+            self.wait()
+            self.assertIn(message, dialog.status.text())
+        shelf = json.loads((self.root / "library.json").read_bytes())
+        self.assertEqual(shelf["words"]["en-hu"], {"dog": ["kutya"]})
+        words.lists.setCurrentRow(names().index("English → Hungarian"))
+        for answer in ("No", "Yes"):
+            with patch(
+                "libris.page_words.QMessageBox.question",
+                return_value=QMessageBox.StandardButton[answer],
+            ):
+                words.remove()
+            self.assertEqual("en-hu" in dialog.installed, answer == "No")
+        self.assertEqual(len(names()), 3)
+
+    def test_meaning_choice(self):
+        from libris.library import Library
+
+        words = self.dialog.words
+        self.assertEqual(words.meaning.currentData(), "")
+        for code in ("hu", ""):
+            words.meaning.setCurrentIndex(words.meaning.findData(code))
+            shelf = json.loads((self.root / "library.json").read_bytes())
+            self.assertEqual(shelf["meaning"], code)
+            self.dialog.save(self.edition("fr", f"Salut {code}."))
+            self.assertEqual(words.meaning.currentData(), code)
+            other = Library(self.window)
+            self.assertEqual(other.words.meaning.currentData(), code)
+            other.close()
 
     def test_shelf_page(self):
         from PySide6.QtWidgets import QMessageBox

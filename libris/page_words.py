@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QListWidgetItem,
+    QMessageBox,
+    QVBoxLayout,
+    QWidget,
+)
 
 from . import catalog, jobs, reader
 from .jobs import Work
 from .models import LANGUAGES
-from .widgets import button, card, note, row
+from .widgets import button, card, choice, form, note, results, row
 
 if TYPE_CHECKING:
     from .library import Library
@@ -18,8 +25,14 @@ if TYPE_CHECKING:
 THESAURUS = "https://raw.githubusercontent.com/LibreOffice/dictionaries/master/en/th_en_US_v2.dat"
 
 
+def list_name(key: str) -> str:
+    """Describe a word list, such as "English → Hungarian"."""
+    a, b = (LANGUAGES.get(x, (x.upper(),))[0] for x in key.split("-", 1))
+    return f"{b} synonyms" if key.startswith("synonyms-") else f"{a} → {b}"
+
+
 class WordsPage(QWidget):
-    """One line per word list, each with its state and actions."""
+    """Choose the language of word meanings and install word lists."""
 
     def __init__(self, library: Library) -> None:
         super().__init__()
@@ -29,83 +42,152 @@ class WordsPage(QWidget):
         layout.setSpacing(14)
         layout.addWidget(
             note(
-                "Tap a word while reading to see its meaning. These word lists work"
-                " offline once installed."
+                "Tap a word while reading to see its meaning. This works offline for"
+                " any language with an installed dictionary."
             )
         )
-        self.lines = []
-        for i in range(4):
-            box, content = card("")
-            state = note()
-            get = button("Download", lambda i=i: self.download(i))
-            load = button("Load file…", lambda i=i: self.load(i), "mode")
-            remove = button("Remove", lambda i=i: self.remove(i), "mode")
-            row(content, state, get, load, remove).setStretch(0, 1)
-            layout.addWidget(box)
-            self.lines.append((content.itemAt(0).widget(), state, get, load, remove))
-        layout.addWidget(
-            note(
-                "Dictionaries come from FreeDict, which does not cover every pair."
-                " Load file accepts FreeDict archives, MyThes .dat and JSON lists."
-            )
-        )
-        layout.addStretch(1)
+        names = sorted((name, code) for code, (name, _) in LANGUAGES.items())
+        fields = form(layout)
+        self.meaning = choice()
+        self.meaning.addItem("The other language of the book", "")
+        for name, code in names:
+            self.meaning.addItem(name, code)
+        self.meaning.currentIndexChanged.connect(self.choose)
+        fields.addWidget(note("Show meanings in"), 0, 0)
+        fields.addWidget(self.meaning, 0, 1)
 
-    def key(self, i: int) -> str:
-        """Return the shelf key of a line."""
-        a, b = self.library.codes()
-        return (f"{a}-{b}", f"{b}-{a}", f"synonyms-{a}", f"synonyms-{b}")[i]
+        columns = row(layout)
+        columns.setSpacing(16)
+        layout.setStretch(2, 1)
+        box, content = card("INSTALLED")
+        columns.addWidget(box, 1)
+        self.lists = results()
+        content.addWidget(self.lists, 1)
+        self.delete = button("Remove", self.remove, "mode")
+        self.lists.currentRowChanged.connect(lambda i: self.delete.setEnabled(i >= 0))
+        content.addWidget(self.delete)
+
+        box, content = card("ADD A DICTIONARY")
+        columns.addWidget(box, 1)
+        fields = form(content)
+        self.source, self.target = choice(), choice()
+        self.target.addItem("Synonyms", "synonyms")
+        for i, (name, combo) in enumerate((("From", self.source), ("To", self.target))):
+            for title, code in names:
+                combo.addItem(title, code)
+            fields.addWidget(note(name), i, 0)
+            fields.addWidget(combo, i, 1)
+            combo.currentIndexChanged.connect(self.refresh)
+        self.hint = note()
+        content.addWidget(self.hint)
+        content.addStretch(1)
+        self.get = button("Download", self.download)
+        content.addWidget(self.get)
+        self.file = button("Load file…", self.load, "mode")
+        content.addWidget(self.file)
+        self.languages: list[str] = []
 
     def reload(self) -> None:
-        """Show which word lists are installed for the two languages."""
-        a, b = (LANGUAGES[x][0].upper() for x in self.library.codes())
-        titles = (f"{a} → {b}", f"{b} → {a}", f"{a} SYNONYMS", f"{b} SYNONYMS")
-        for i, (title, state, get, _, remove) in enumerate(self.lines):
-            key = self.key(i)
-            count = self.library.installed.get(key, 0)
-            title.setText(titles[i])
-            state.setText(f"{count:,} words installed" if count else "Not installed")
-            get.setVisible(not count and (i < 2 or key == "synonyms-en"))
-            remove.setVisible(bool(count))
+        """Show the installed lists and follow the languages of the library."""
+        self.meaning.blockSignals(True)
+        self.meaning.setCurrentIndex(
+            max(0, self.meaning.findData(self.library.meaning))
+        )
+        self.meaning.blockSignals(False)
+        self.lists.clear()
+        for key, count in sorted(
+            self.library.installed.items(), key=lambda x: list_name(x[0])
+        ):
+            item = QListWidgetItem(f"{list_name(key)}\n{count:,} words")
+            item.setData(256, key)
+            self.lists.addItem(item)
+        self.lists.setCurrentRow(0 if self.library.installed else -1)
+        self.delete.setEnabled(bool(self.library.installed))
+        codes = self.library.codes()
+        if codes != self.languages:
+            self.languages = codes
+            self.source.setCurrentIndex(self.source.findData(codes[0]))
+            self.target.setCurrentIndex(self.target.findData(codes[1]))
+        self.refresh()
 
-    def download(self, i: int) -> None:
-        """Fetch a FreeDict dictionary or the English thesaurus."""
-        key = self.key(i)
-        if i < 2:
-            self.install(key, Work(catalog.freedict, *key.split("-")))
+    def key(self) -> str:
+        """Return the shelf key of the list to add."""
+        source, target = self.source.currentData(), self.target.currentData()
+        return f"synonyms-{source}" if target == "synonyms" else f"{source}-{target}"
+
+    def refresh(self) -> None:
+        """Explain what can be added for the chosen languages."""
+        key, source = self.key(), self.source.currentData()
+        synonyms = key.startswith("synonyms-")
+        different = source != self.target.currentData()
+        self.get.setEnabled(source == "en" if synonyms else different)
+        self.file.setEnabled(different)
+        replace = key in self.library.installed
+        self.get.setText("Download again" if replace else "Download")
+        if synonyms:
+            text = "Synonyms from LibreOffice, for English only."
         else:
-            self.install(
-                key, Work(catalog.download, THESAURUS, catalog.CACHE / "en.dat")
-            )
+            text = "Both directions from FreeDict, which does not cover every pair."
+        self.hint.setText(
+            text + " A file can be a FreeDict archive, a MyThes .dat or a JSON list."
+        )
 
-    def load(self, i: int) -> None:
+    def choose(self) -> None:
+        """Save the language of word meanings."""
+        self.library.meaning = self.meaning.currentData()
+        reader.set_meaning(reader.LIBRARY, self.library.meaning)
+        self.library.status.setText("Open a book again to see the change.")
+
+    def download(self) -> None:
+        """Fetch both FreeDict directions or the English thesaurus."""
+        key = self.key()
+        if key.startswith("synonyms-"):
+            fetch = Work(catalog.download, THESAURUS, catalog.CACHE / "en.dat")
+            self.install(Work(jobs.words, fetch), lambda words: {key: words})
+        else:
+            job = Work(jobs.dictionaries, *key.split("-"), report=True)
+            self.install(job, lambda lists: lists)
+
+    def load(self) -> None:
         """Read a word list from a file."""
+        key = self.key()
         path = QFileDialog.getOpenFileName(
             self,
-            "Load word list",
+            f"Load a word list for {list_name(key)}",
             "",
             "Word lists (*.json *.dat *.tar.xz *.tar.gz *.tar.bz2)",
         )[0]
         if path:
-            self.install(self.key(i), Work(Path, path))
+            self.install(Work(jobs.words, Work(Path, path)), lambda words: {key: words})
 
-    def install(self, key: str, fetch: Work) -> None:
-        """Load a word list and add it to the shelf."""
+    def install(
+        self, job: Work, lists: Callable[[Any], dict[str, dict[str, list[str]]]]
+    ) -> None:
+        """Load word lists and add them to the shelf."""
 
-        def done(words: dict[str, list[str]]) -> None:
-            if not words:
+        def done(result: Any) -> None:
+            found = {key: words for key, words in lists(result).items() if words}
+            if not found:
                 raise ValueError("No readable entries.")
-            reader.publish(reader.LIBRARY, dictionaries={key: words})
+            reader.publish(reader.LIBRARY, dictionaries=found)
             self.library.reload()
-            self.library.status.setText(f"Installed {len(words):,} words.")
+            self.library.status.setText(
+                "Installed "
+                + ", ".join(f"{list_name(k)} ({len(v):,})" for k, v in found.items())
+                + "."
+            )
 
-        self.library.task("Loading word list…", Work(jobs.words, fetch), done)
+        self.library.task("Loading word list…", job, done)
 
-    def remove(self, i: int) -> None:
-        """Remove a word list after asking."""
+    def remove(self) -> None:
+        """Remove the selected word list after asking."""
+        item = self.lists.currentItem()
+        if not item:
+            return
+        key = item.data(256)
         if (
-            QMessageBox.question(self, "Remove word list", "Remove this word list?")
+            QMessageBox.question(self, "Remove word list", f"Remove {list_name(key)}?")
             == QMessageBox.StandardButton.Yes
         ):
-            reader.publish(reader.LIBRARY, dictionaries={self.key(i): {}})
+            reader.publish(reader.LIBRARY, dictionaries={key: {}})
             self.library.reload()

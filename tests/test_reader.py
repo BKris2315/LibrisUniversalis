@@ -1,11 +1,12 @@
 import json
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from libris.reader import prepare, seconds
+from libris.reader import dictionary, prepare, seconds, set_meaning
 
 
 class ReaderTests(unittest.TestCase):
@@ -178,3 +179,89 @@ class ReaderTests(unittest.TestCase):
         self.assertIn(
             "A page.", reader.shelf_index(self.root).read_text(encoding="utf-8")
         )
+
+
+class DictionaryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def archive(self, name, entries):
+        """Write a FreeDict archive and read it back."""
+        from xml.sax.saxutils import escape
+
+        text = "".join(
+            f"<entry><form><orth>{escape(head)}</orth></form><sense>"
+            + "".join(
+                f'<cit type="trans"><quote>{escape(x)}</quote></cit>' for x in meanings
+            )
+            + "</sense></entry>"
+            for head, meanings in entries
+        )
+        source = self.root / f"{name}.tei"
+        source.write_text(
+            f'<TEI xmlns="http://www.tei-c.org/ns/1.0">{text}</TEI>', encoding="utf-8"
+        )
+        path = self.root / f"{name}.tar.xz"
+        with tarfile.open(path, "w:xz") as tar:
+            tar.add(source, f"{name}/{name}.tei")
+        return dictionary(path)
+
+    def test_english_to_hungarian(self):
+        words = self.archive(
+            "eng-hun",
+            [
+                ("House", ["nézõtér", "ház", "ház"]),
+                ("home", ["ház"]),
+                ("to begin, began, begun", ["elkezd"]),
+                ("wolf, wolves", ["farkas"]),
+                ("fire", ["tûz"]),
+                ("many", [f"jelentés{i}" for i in range(20)]),
+                ("empty", []),
+            ],
+        )
+        # The common translation comes first, and old accents are repaired.
+        self.assertEqual(words["house"], ["ház", "nézőtér"])
+        self.assertEqual(words["begin"], ["elkezd"])
+        self.assertEqual(words["wolf"], ["farkas"])
+        self.assertEqual(words["fire"], ["tűz"])
+        self.assertEqual(len(words["many"]), 12)
+        self.assertNotIn("empty", words)
+        self.assertIn("te", words["you"])
+
+    def test_hungarian_to_english(self):
+        words = self.archive(
+            "hun-eng",
+            [("tûz", ["fire"]), ("Kezd", ["to begin, began, begun"]), ("te", ["thou"])],
+        )
+        self.assertEqual(words["tűz"], ["fire"])
+        self.assertEqual(words["kezd"], ["to begin"])
+        self.assertCountEqual(words["te"], ["thou", "you"])
+
+    def test_other_languages_stay_as_they_are(self):
+        meanings = [f"larga traducción {i}" for i in range(9)] + ["a"]
+        words = self.archive(
+            "eng-fra", [("House", meanings), ("to be, been", ["hôtel", "sûr"])]
+        )
+        self.assertEqual(
+            words, {"house": meanings[:8], "to be, been": ["hôtel", "sûr"]}
+        )
+
+    def test_meaning_language(self):
+        def shelf():
+            return json.loads((self.root / "library.json").read_bytes())
+
+        set_meaning(self.root, "")
+        self.assertEqual(shelf().get("meaning", ""), "")
+        text = self.root / "sample.txt"
+        text.write_text("A page.")
+        prepare(text, library=self.root)
+        books = shelf()["books"]
+        set_meaning(self.root, "hu")
+        self.assertEqual((shelf()["meaning"], shelf()["books"]), ("hu", books))
+        self.assertIn(
+            '"meaning":"hu"', (self.root / "index.html").read_text(encoding="utf-8")
+        )
+        prepare(text, library=self.root)
+        self.assertEqual(shelf()["meaning"], "hu")

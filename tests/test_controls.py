@@ -164,3 +164,146 @@ class ControlTests(unittest.TestCase):
                 page.select_option("#mode", mode)
                 self.assertEqual(page.evaluate(visible), count, mode)
             browser.close()
+
+
+@unittest.skipUnless(
+    find_spec("playwright") and shutil.which("google-chrome"),
+    "Optional Chrome/Playwright smoke test",
+)
+class LookupTests(unittest.TestCase):
+    def setUp(self):
+        from playwright.sync_api import sync_playwright
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        playwright = sync_playwright().start()
+        self.addCleanup(playwright.stop)
+        browser = playwright.chromium.launch(
+            executable_path=shutil.which("google-chrome")
+        )
+        self.addCleanup(browser.close)
+        self.page = browser.new_page()
+        self.page.set_default_timeout(5000)
+
+    def open(self, words):
+        rows = [["The houses stood there.", "A házak ott álltak.", True]]
+        book = {
+            "title": "Test",
+            "langs": ["en", "hu"],
+            "chapters": [dict(reader.chapter("One"), rows=rows)],
+        }
+        index = reader.publish(self.root, book, words)
+        self.page.goto(index.as_uri())
+        self.page.wait_for_selector(".word")
+
+    def look(self, word, side=0):
+        return self.page.evaluate(
+            """([word,side]) => {
+              lookup(word,side);
+              const text=document.querySelector("#info").textContent;
+              document.querySelector("dialog").close();
+              return text;
+            }""",
+            [word, side],
+        )
+
+    def test_word_forms(self):
+        self.open(
+            {
+                "en-hu": {
+                    "house": ["ház"],
+                    "begin": ["kezd"],
+                    "try": ["próbál"],
+                    "stop": ["megáll"],
+                    "do": ["tesz"],
+                    "wolf": ["farkas"],
+                    "red": ["vörös", "piros"],
+                },
+                "hu-en": {"ház": ["house", "building"], "kéz": ["hand"]},
+                "synonyms-en": {"house": ["home"]},
+            }
+        )
+        for side, word, expected in (
+            (0, "red", "vörös · piros"),
+            (0, "RED", "vörös · piros"),
+            (0, "houses", "house: ház\n\nSynonyms of house\nhome"),
+            (0, "Houses", "house: ház\n\nSynonyms of house\nhome"),
+            (0, "began", "begin: kezd"),
+            (0, "tried", "try: próbál"),
+            (0, "stopped", "stop: megáll"),
+            (0, "don't", "do: tesz"),
+            (0, "don’t", "do: tesz"),
+            (0, "wolves", "wolf: farkas"),
+            # Stacked endings: plural, possessive and case.
+            (1, "házaimban", "ház: house · building"),
+            (1, "Kézzel", "kéz: hand"),
+            # Only the English list knows this word, as a translation.
+            (1, "farkas", "wolf"),
+            (1, "farkasoknak", "farkas: wolf"),
+            (0, "building", "ház"),
+            (0, "reddest", "red: vörös · piros"),
+            (0, "zebra", "Not in the dictionary."),
+            (0, "constructor", "Not in the dictionary."),
+            (0, "toString", "Not in the dictionary."),
+        ):
+            with self.subTest(word=word):
+                self.assertEqual(self.look(word, side), expected)
+
+    def test_without_dictionary(self):
+        self.open({})
+        for word in ("house", "constructor"):
+            self.assertIn("No English → Hungarian dictionary", self.look(word))
+
+    def popup(self):
+        """Click a word and return the chosen language and the text."""
+        self.page.locator("article .word", has_text="houses").click()
+        return self.page.input_value("#meaning"), self.page.inner_text("#info")
+
+    def opened(self):
+        return self.page.evaluate("document.querySelector('dialog').open")
+
+    def test_popup(self):
+        page = self.page
+        self.open(
+            {
+                "en-hu": {"house": ["ház"]},
+                "en-es": {"house": ["casa"]},
+                "de-en": {"haus": ["house"]},
+            }
+        )
+        self.assertEqual(self.popup(), ("", "house: ház"))
+        languages = "options => options.map(o => o.value)"
+        self.assertEqual(
+            page.eval_on_selector_all("#meaning option", languages), ["", "de", "es"]
+        )
+        page.click("#info")
+        page.click("dialog h2")
+        self.assertTrue(self.opened())
+        page.select_option("#meaning", "es")
+        self.assertTrue(self.opened())
+        self.assertEqual(page.inner_text("#info"), "house: casa")
+        page.mouse.click(5, 5)
+        self.assertFalse(self.opened())
+        page.reload()
+        self.assertEqual(self.popup(), ("es", "house: casa"))
+        # A later choice in the desktop library replaces the one made here.
+        reader.set_meaning(self.root, "de")
+        page.reload()
+        self.assertEqual(self.popup(), ("de", "house: haus"))
+        page.select_option("#meaning", "es")
+        page.reload()
+        self.assertEqual(self.popup(), ("es", "house: casa"))
+        page.select_option("#meaning", "")
+        page.reload()
+        self.assertEqual(self.popup(), ("", "house: ház"))
+
+    def test_last_choice_of_language_counts(self):
+        self.open({"en-hu": {"house": ["ház"]}, "en-es": {"house": ["casa"]}})
+        self.popup()
+        self.page.select_option("#meaning", "es")
+        # The desktop library picks a language, then the automatic one again.
+        for preset in ("hu", ""):
+            reader.set_meaning(self.root, preset)
+            self.page.reload()
+            self.assertEqual(self.popup(), ("", "house: ház"), preset)

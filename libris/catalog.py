@@ -330,6 +330,7 @@ def _match(
         The chapters, the length of the matched text and the length of all text.
     """
     from bisect import bisect_right
+    from itertools import accumulate, groupby
 
     from . import bitext
 
@@ -349,23 +350,57 @@ def _match(
     def chapter(side: int, sentence: int) -> int:
         return bisect_right(starts[side], sides[side][sentence].paragraph) - 1
 
+    lengths = [
+        Counter(chapter(i, k) for k in range(len(s))) for i, s in enumerate(sides)
+    ]
+    borders = [
+        dict(zip(accumulate(sizes.values(), initial=0), sizes.values()))
+        for sizes in lengths
+    ]
     links = []
     for a, b, c, d in bitext.match(
-        x, y, encoder.embed if encoder else None, lambda n: progress(f"{n:.0%}")
+        x,
+        y,
+        encoder.embed if encoder else None,
+        lambda n: progress(f"{n:.0%}"),
+        (borders[0], borders[1]),
     ):
         # Recordings belong to a chapter, so its text must stay together.
         cuts = [k for k in range(a + 1, b) if chapter(0, k) != chapter(0, k - 1)]
         for start, stop in zip([a, *cuts], [*cuts, b]):
             links.append((start, stop, c, d))
             c = d
-    # Text found only in the second edition stays with the chapter before it.
+    firsts = list(accumulate((lengths[0][n] for n in range(len(left))), initial=0))
     groups: list[list[bitext.Link]] = [[] for _ in left]
-    current = chapter(0, 0)
-    for part in links:
-        if part[1] > part[0]:
-            current = chapter(0, part[0])
-        groups[current].append(part)
-    lengths = Counter(chapter(1, n) for n in range(len(y)))
+    current = b = d = 0
+    for whole, part in groupby(links, lambda x: x[1] > x[0] and x[3] > x[2]):
+        run = list(part)
+        if whole:
+            for link in run:
+                current = chapter(0, link[0])
+                groups[current].append(link)
+            _, b, _, d = run[-1]
+            continue
+        # Text found only in the second edition belongs to the chapter before it,
+        # unless it opens the chapter there that continues after this run.
+        after = run[-1][1], run[-1][3]
+        opening = after[1]
+        following = current
+        if after[0] < len(x) and after[1] < len(y):
+            following = chapter(0, after[0])
+            there = chapter(1, after[1])
+            if not d or chapter(1, d - 1) != there:
+                opening = max(d, sum(lengths[1][n] for n in range(there)))
+        places = {current: (b, d)}
+        for i, j, k, m in run:
+            if j > i:
+                home = chapter(0, i)
+            else:
+                home = following if k >= opening else current
+            p, q = places.get(home, (firsts[home], opening))
+            link = (p, p, k, m) if i == j else (i, j, q, q)
+            places[home] = link[1], link[3]
+            groups[home].append(link)
     result = []
     matched = 0
     for original, group in zip(left, groups):
@@ -383,7 +418,8 @@ def _match(
         sources = [(0, original)]
         title = original["title"]
         # The other recording fits only if the same text forms a chapter there.
-        c, d = group[0][2], group[-1][3]
+        c = min((k for _, _, k, m in group if m > k), default=0)
+        d = max((m for _, _, k, m in group if m > k), default=0)
         if d > c:
             k = chapter(1, c)
             whole = c == 0 or chapter(1, c - 1) != k
@@ -391,10 +427,12 @@ def _match(
             if whole and chapter(1, d - 1) == k:
                 sources.append((1, right[k]))
         # Name the chapter there that shares most of the text with this one.
-        inside = Counter(chapter(1, n) for n in range(c, d))
+        inside = Counter(
+            chapter(1, n) for i, j, k, m in group if j > i for n in range(k, m)
+        )
         if inside:
             k, count = inside.most_common(1)[0]
-            if 2 * count > max(lengths[k], d - c):
+            if 2 * count > max(lengths[1][k], inside.total()):
                 title += " / " + right[k]["title"]
         timings = {}
         audio: dict[str, str] = {}

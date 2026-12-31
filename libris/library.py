@@ -226,6 +226,7 @@ class Library(QWidget):
         data = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
         self.shelf_stamp = stamp
         self.books = data.get("books", {})
+        self.meaning = data.get("meaning", "")
         self.installed = {k: len(v) for k, v in data.get("words", {}).items() if v}
         self.home.reload()
         self.shelf.blockSignals(True)

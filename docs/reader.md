@@ -50,7 +50,7 @@ The new book appears under **My books**. The editions you started from are not c
 
 ### How two editions are matched
 
-Libris compares sentences in the order they appear and then builds rows from the paragraphs of the primary edition. The editions may mark dialogue, break paragraphs or name chapters differently. A preface, glossary or chapter found in only one edition stays in the book as text without a counterpart. All text of both editions is kept.
+Libris compares sentences in the order they appear and then builds rows from the paragraphs of the primary edition. The editions may mark dialogue, break paragraphs or name chapters differently. Chapters that start together in both editions are kept together. A preface, glossary or chapter found in only one edition stays in the book as text without a counterpart. All text of both editions is kept.
 
 **Compare meaning** uses a multilingual model on your CPU and gives the best matches. Two long novels of about 300,000 words each take roughly five minutes. The first use downloads about 122 MiB of [multilingual MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) files, and the option is on once they are installed. In a source installation, run `python -m pip install ".[pair]"` first. With the option off, Libris uses names, numbers and sentence lengths. This takes seconds, but more rows are slightly off.
 
@@ -114,11 +114,20 @@ To record a new bilingual book straight away, tick **Also record … audiobook a
 
 Downloads and generated narration are stored under the local shelf in `sources` and `narration`.
 
-### Configure word lookup
+### Look up words
 
-**Word meanings** has a list for each direction between your two languages and one for synonyms in each. **Download** installs a FreeDict dictionary if one exists for that direction. For English synonyms it installs the [LibreOffice MyThes data](https://github.com/LibreOffice/dictionaries/tree/master/en). Use **Load file…** for other lists.
+Tap a word in the reader to see its meaning. Click outside the box, press `Esc` or choose **Close** to return to the text. Libris looks for the base form too, so *houses* finds *house*, *began* finds *begin* and Hungarian *könyökét* finds *könyök*. The box names the base form if it differs. This covers English, Hungarian, Spanish, French, Italian, Portuguese and German. In other languages the word must appear in the dictionary as written.
 
-**Load file…** accepts FreeDict archives, MyThes `.dat` files and UTF-8 JSON files with word keys and string or list values, for example `{"door": ["puerta", "portal"]}`. A new list replaces the installed one. **Remove** deletes it. Reopen **Read** to see changes. Tapping a word shows dictionary results and any available synonyms.
+Choose the language under **Meaning in** in the box. It does not have to be a language of the book. For example, you can read an English and Hungarian book and see Spanish meanings. The reader remembers your choice.
+
+Manage dictionaries under **Library → Word meanings**:
+
+- **Show meanings in** sets the language for all books. **The other language of the book** follows each book. The last choice counts, whether you make it here or in the reader.
+- **Installed** lists your dictionaries. **Remove** deletes the selected one.
+- **Add a dictionary** works for any two languages. **Download** fetches both directions from [FreeDict](https://freedict.org/), which does not cover every pair. To replace a small or old list, download it again. Set **To** to **Synonyms** for the English [LibreOffice MyThes data](https://github.com/LibreOffice/dictionaries/tree/master/en).
+- **Load file…** accepts FreeDict archives, MyThes `.dat` files and UTF-8 JSON files with word keys and string or list values, for example `{"door": ["puerta", "portal"]}`.
+
+Open the book again to see changes made in the library.
 
 ## Try a novel without running a model
 
