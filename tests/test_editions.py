@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,13 +15,9 @@ from libris.timed_speech import pointers
 class EditionTests(unittest.TestCase):
     def test_provider_access(self):
         entries = [
-            (
-                "1",
-                "The Lighthouse",
-                "Gardner, Mary",
-                "en",
-                "the lighthouse gardner mary",
-                "",
+            (str(i), title, "Gardner, Mary", lang, title.casefold(), "")
+            for i, (title, lang) in enumerate(
+                [("The Lighthouse", "en"), ("Other", "en"), ("El faro", "es")]
             )
         ]
         docs = [
@@ -34,23 +31,36 @@ class EditionTests(unittest.TestCase):
         with patch.object(
             catalog,
             "request",
-            return_value=io.BytesIO(json.dumps({"docs": docs}).encode()),
+            side_effect=lambda url: io.BytesIO(json.dumps({"docs": docs}).encode()),
         ) as request:
-            hits, warning = published.find("Lighthouse", "Mary Gardner", "en", entries)
+            results, warning = published.find("Lighthouse", ["en", "es"], entries)
         self.assertFalse(warning)
-        self.assertIn("language%3Aeng", request.call_args.args[0])
-        self.assertEqual(len(hits), 2)
-        self.assertEqual(hits[0]["entry"], entries[0])
-        self.assertIn("Check loan", hits[1]["label"])
-        self.assertNotIn("entry", hits[1])
+        urls = sorted(call.args[0] for call in request.call_args_list)
+        self.assertEqual(len(urls), 2)
+        self.assertIn("language%3Aeng", urls[0])
+        self.assertIn("language%3Aspa", urls[1])
+        (english, count), (spanish, _) = results
+        self.assertEqual(count, 2)
+        self.assertEqual(english[0]["entry"], entries[0])
+        self.assertIsNone(english[1]["entry"])
+        self.assertIn("Can be borrowed", english[1]["note"])
+        self.assertEqual(english[1]["url"], "https://openlibrary.org/works/OL23W")
+        # Its title does not match, but the author wrote the English book.
+        self.assertEqual(spanish[0]["entry"], entries[2])
+        self.assertIn("Same author", spanish[0]["note"])
 
     def test_offline(self):
-        with patch.object(catalog, "request", side_effect=OSError("offline")):
-            hits, warning = published.find(
-                "Moon", "", "en", [("1", "Moon", "", "en", "moon", "")]
-            )
-        self.assertTrue(warning)
-        self.assertEqual(len(hits), 1)
+        entries = [(str(i), f"Moon {i}", "", "en", f"moon {i}", "") for i in range(250)]
+        with patch.object(catalog, "request", side_effect=OSError("offline")) as online:
+            for query in ("", "7"):
+                self.assertFalse(published.find(query, ["en", "es"], entries)[1])
+            online.assert_not_called()
+            results, warning = published.find("Moon", ["en", "es"], entries)
+        self.assertIn("offline", warning)
+        self.assertEqual(
+            [(len(hits), count) for hits, count in results],
+            [(published.LIMIT, 250), (0, 0)],
+        )
 
     def test_mapping_preserves_word_cues(self):
         def edition(lang):
@@ -72,19 +82,6 @@ class EditionTests(unittest.TestCase):
         self.assertEqual(c["rows"], [["A. B.", "A. B.", True]])
         for lang in ("hu", "en"):
             self.assertEqual(c["timings"][lang], [[1, 0, 1, 2]])
-
-    def test_group_by_meaning(self):
-        class Score:
-            def __init__(self, group):
-                self.group = group
-
-            def __getitem__(self, pos):
-                return float((self.group, pos) in [((1, 2), (0, 0)), ((1, 1), (1, 2))])
-
-        scores = {g: Score(g) for g in catalog.GROUPS}
-        a, b = ["a", "bc"], ["x", "y", "z"]
-        self.assertEqual(catalog.align(a, b)[0][1], "x")
-        self.assertEqual(catalog.align(a, b, scores)[0][1], "x\n\ny")
 
     def test_timing_gaps(self):
         self.assertEqual(
@@ -150,7 +147,7 @@ class EditionTests(unittest.TestCase):
                     len(
                         catalog.pair(
                             {"title": "A", "langs": ["hu"], "chapters": left},
-                            {"title": "B", "langs": ["en"]},
+                            {"title": "B", "langs": ["en"], "chapters": chapters},
                             list(enumerate(chapters[j : j + count], i)),
                         )["chapters"]
                     ),
@@ -165,16 +162,18 @@ class EditionTests(unittest.TestCase):
         c["audio"] = {"en": "file:///audio.mp3"}
         self.assertEqual(reader.recover_chapters([c]), [c])
 
-    def test_mismatch_preflight_before_encoder(self):
-        a = {
-            "langs": ["hu"],
-            "chapters": [{"title": "Short", "rows": [["a", "", True]]}],
-        }
-        b = {"langs": ["en"]}
-        right = {"title": "Long", "rows": [["b", "", True]] * 5}
+    def test_empty_match_preflight_before_encoder(self):
+        a = reader.chapter("Full")
+        a["rows"] = [["a", "", True]]
+        empty = reader.chapter("Empty")
         with patch("libris.matching.Encoder") as encoder:
-            with self.assertRaisesRegex(ValueError, "match 2.*Short.*1.*Long.*5"):
-                catalog.pair(a, b, [(0, a["chapters"][0]), (0, right)], True)
+            with self.assertRaisesRegex(ValueError, "Match 2 "):
+                catalog.pair(
+                    {"title": "A", "langs": ["hu"], "chapters": [a]},
+                    {"title": "B", "langs": ["en"], "chapters": [a, empty]},
+                    [(0, a), (0, empty)],
+                    True,
+                )
             encoder.assert_not_called()
 
     def test_continuous_ignores_chapter_counts(self):
@@ -194,7 +193,7 @@ class EditionTests(unittest.TestCase):
         for n, m in [(205, 240), (3, 350), (300, 1), (100, 2300)]:
             x = [f"a{i}" for i in range(n)]
             y = [f"b{i}" for i in range(m)]
-            result = catalog.pair(edition("hu", x, 500), edition("en", y, 37), None)
+            result = catalog.pair(edition("hu", x, 500), edition("en", y, 37))
             for k, expected in enumerate([x, y]):
                 actual = [
                     v
@@ -203,12 +202,6 @@ class EditionTests(unittest.TestCase):
                     for v in r[k].split()
                 ]
                 self.assertEqual(expected, actual)
-
-    def test_split_giant_paragraph(self):
-        text = " ".join("word" + str(i) for i in range(3000))
-        values = catalog._passages({"chapters": [{"rows": [[text, "", True]]}]})
-        self.assertEqual(" ".join(values), text)
-        self.assertLessEqual(max(map(len, values)), 620)
 
 
 class ExportTests(unittest.TestCase):
@@ -296,6 +289,40 @@ class ExportTests(unittest.TestCase):
         )
         # Word expects the page settings after every paragraph.
         self.assertTrue(doc.element.body[-1].tag.endswith("}sectPr"))
+
+    def test_rows_with_one_side(self):
+        rows = [
+            ["Preface.", "", True],
+            ["Yes.", "Sí.", True],
+            ["", "Solo aquí.", False],
+            ["", "Una nota.", True],
+            ["Only\n\nhere.", "", True],
+        ]
+        self.book["chapters"] = [{"title": "One", "rows": rows}]
+        path = editions.export_book(self.book, self.root / "book.html")
+        self.assertEqual(reader.bilingual(path)["chapters"][0]["rows"], rows)
+
+        from docx import Document
+
+        expected = [
+            "One",
+            "Preface.",
+            "Yes.",
+            "Sí.",
+            "Solo aquí.",
+            "Una nota.",
+            "Only",
+            "here.",
+        ]
+        path = editions.export_book(self.book, self.root / "book.docx")
+        self.assertEqual([p.text for p in Document(str(path)).paragraphs], expected)
+        blocks = editions.markup(
+            editions.shelf_passages(self.book), "en", "es", True, line_breaks=True
+        )
+        for block in blocks:
+            parts = re.split(r"\s*<br>\s*", block)
+            texts = [BeautifulSoup(x, "html.parser").get_text() for x in parts]
+            self.assertTrue(all(texts), block)
 
     def test_text_layout(self):
         path = editions.export_book(self.book, self.root / "book.txt")

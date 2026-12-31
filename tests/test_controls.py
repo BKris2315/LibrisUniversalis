@@ -110,3 +110,57 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(page.input_value("#language"), "es")
             self.assertEqual(page.evaluate("palette"), "midnight")
             browser.close()
+
+    @unittest.skipUnless(
+        find_spec("playwright") and shutil.which("google-chrome"),
+        "Optional Chrome/Playwright smoke test",
+    )
+    def test_rows_without_a_counterpart(self):
+        from playwright.sync_api import sync_playwright
+
+        rows = [
+            ["Hello 0", "Hola 0", True],
+            ["Only English", "", True],
+            ["", "Solo", True],
+            ["Hello 3", "Hola 3", True],
+            ["The end", "", True],
+        ]
+        book = {
+            "title": "Test",
+            "langs": ["en", "es"],
+            "chapters": [dict(reader.chapter("One"), rows=rows)],
+        }
+        index = reader.publish(self.root, book)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=shutil.which("google-chrome"))
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            page.goto(index.as_uri())
+            page.wait_for_selector(".word")
+            page.select_option("#language", "es")
+            page.evaluate("""() => {
+              window.spoken=[];
+              window.SpeechSynthesisUtterance=class {constructor(text){this.text=text;}};
+              Object.defineProperty(speechSynthesis,"speak",{value:utterance=>{
+                spoken.push(utterance.text);
+                window.current=utterance;
+              }});
+              selectedVoice={};
+              document.querySelector("#speak").disabled=false;
+              document.querySelector("#speak").click();
+            }""")
+            self.assertEqual(page.evaluate("spoken"), ["Hola 0"])
+            for row, text in ((2, "Solo"), (3, "Hola 3")):
+                page.evaluate("current.onend()")
+                self.assertEqual(page.evaluate("spoken.at(-1)"), text)
+                self.assertEqual(page.evaluate("position.row"), row)
+            page.evaluate("current.onend()")
+            self.assertEqual(page.evaluate("spoken"), ["Hola 0", "Solo", "Hola 3"])
+            self.assertFalse(page.evaluate("!!speaking"))
+            # Only side by side does an empty cell keep the columns in place.
+            visible = """() => [...document.querySelectorAll("article p")]
+              .filter(p => !p.textContent && p.checkVisibility()).length"""
+            for mode, count in (("both", 0), ("1", 0), ("columns", 3)):
+                page.select_option("#mode", mode)
+                self.assertEqual(page.evaluate(visible), count, mode)
+            browser.close()

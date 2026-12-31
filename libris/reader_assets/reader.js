@@ -49,7 +49,7 @@ function lookup(word, side) {
     }
   }
   const meaning = Array.isArray(values) ? values.join(" · ") :
-    (shelf.words[pair] ? "No local entry" : "No dictionary installed for this direction. Open Library → Word tools to install one.");
+    (shelf.words[pair] ? "No local entry" : "No dictionary installed for this direction. Open Library → Word meanings to install one.");
   $("h2").textContent = word;
   $("#info").textContent = label+"\n"+meaning;
   const synonyms = shelf.words["synonyms-"+lang.split("-")[0]]?.[key];
@@ -167,6 +167,10 @@ function speak() {
   }
   if(!selectedVoice)return;
   const side = +$("#voice").value.split(":")[1];
+  // Paired editions have rows with text in only one language.
+  const next = chapter.rows.findIndex((r,i)=>i>=position.row && r[side].trim());
+  if (next<0) return stop();
+  if (next!==position.row) mark(next,true);
   const phrase = new SpeechSynthesisUtterance(chapter.rows[position.row][side]);
   phrase.lang = book.langs[side];
   phrase.rate=Number($("#rate").value);
@@ -302,6 +306,7 @@ function ensureRow(index) {
       p.lang = lang;
       p.dataset.side=side;
       p.textContent=texts[side];
+      if (!texts[side] && $("#mode").value!=="columns") p.hidden=true;
       p.onclick=event=>{
         if (!getSelection()?.isCollapsed || !event.target.classList.contains("word")) return;
         event.stopPropagation();

@@ -11,7 +11,7 @@ Try the [sample input](examples/story.txt) or download and open the [Spanish](ex
 
 ## Read an existing translation
 
-Open **Library → Editions** and search by translated title, author and language. Download an available Gutenberg EPUB, open a library listing or pair a local edition. Optional multilingual MiniLM compares paragraph meaning on your CPU. Choose **Match continuous text** for editions with missing or inconsistent chapter headings. The original, the paired edition and any machine translation remain separate. Choose **Export book** to [save a pairing as a bilingual EPUB, PDF or other file](docs/reader.md#export-a-bilingual-book).
+Open **Library → New bilingual book**. Choose the book in the language you want to read and in the language you know, each from a file, your shelf or an online search. Libris matches the two editions sentence by sentence, even if they break paragraphs or mark dialogue differently. If you have only one edition, a model translates it. Then [save the result as a bilingual EPUB, PDF or other file](docs/reader.md#export-a-bilingual-book).
 
 The desktop reader can [narrate eight languages on demand](docs/reader.md#listen-as-you-read) using Book2Speech and Kokoro. Choose **Listen in** to hear one language while reading both. Highlight a paragraph to start there, or drag the progress bar to move through a chapter. [Settings and keyboard shortcuts](docs/reader.md#settings-and-shortcuts) are available across the desktop app.
 
@@ -19,11 +19,11 @@ The desktop reader can [narrate eight languages on demand](docs/reader.md#listen
 
 ## Standalone reader
 
-Run `libris-reader` or `python -m libris library` for a searchable file list. **Add files** imports books from the device. **Library → Export shelf** in the desktop translator prepares a ZIP for another computer or the Android reader. See the [Linux, Windows and Android guide](docs/standalone.md) and [file list preview](docs/images/reader-files.png).
+Run `libris-reader` or `python -m libris library` for a searchable file list. **Add files** imports books from the device. **Library → My books → Copy all to another device** in the desktop translator prepares a ZIP for another computer or the Android reader. See the [Linux, Windows and Android guide](docs/standalone.md) and [file list preview](docs/images/reader-files.png).
 
 ## Read and listen
 
-Translator, Library and Reader share one desktop window. Select **READ FILE** to open a book or a Libris bilingual HTML edition. Open **LIBRARY** to browse Project Gutenberg in two languages, check LibriVox recordings or find editions for a local file. Pair existing translations, translate missing text or generate narration with Book2Speech. **Word tools** manages dictionaries and thesauri. See the [library walkthrough](docs/reader.md#find-editions-and-recordings) and [desktop preview](docs/images/library.png).
+Translator, Library and Reader share one desktop window. Select **READ FILE** to open a book or a Libris bilingual HTML edition. Open **LIBRARY** to make bilingual books, search Project Gutenberg and Open Library, add LibriVox recordings or generated narration, and install dictionaries. See the [library walkthrough](docs/reader.md#make-a-bilingual-book) and [preview](docs/images/library.png).
 
 From a source checkout with Libris installed, try a complete English and Spanish novel with both human narrations. This downloads the texts, dictionaries and about 170 MiB of audio.
 

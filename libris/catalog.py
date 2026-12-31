@@ -5,16 +5,16 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-import math
 import re
 import shutil
 import subprocess
 import tempfile
 import unicodedata
 import xml.etree.ElementTree as ET
-from collections.abc import Collection, Mapping, Sequence
+from collections import Counter
+from collections.abc import Collection, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -23,6 +23,9 @@ from . import books, models, reader
 from .core import Job
 from .live import VOICES, accent, default_voice, interpreter
 from .typedefs import Book, CatalogEntry, Chapter, Cue, Progress, Row
+
+if TYPE_CHECKING:
+    from .matching import Encoder
 
 PG = "https://www.gutenberg.org"
 LV = "https://librivox.org"
@@ -314,175 +317,159 @@ def story_range(
     return i, j, min(length(left, i), length(right, j))
 
 
-def _passages(book: Book) -> list[str]:
-    """Return the text of a whole book in stretches of limited length."""
-    # Bound even an entire book pasted into one paragraph. Keep short paragraphs intact.
-    result = []
-    for chapter in book["chapters"]:
-        for paragraph in paragraphs(chapter):
-            start = 0
-            while len(paragraph) - start > 620:
-                end = paragraph.rfind(" ", start + 310, start + 620)
-                if end < 0:
-                    end = start + 620
-                result.append(paragraph[start:end])
-                start = end + int(paragraph[end] == " ")
-            if start < len(paragraph):
-                result.append(paragraph[start:])
-    return result
+def _match(
+    left: Sequence[Chapter],
+    right: Sequence[Chapter],
+    langs: Sequence[str],
+    encoder: Encoder | None,
+    progress: Progress,
+) -> tuple[list[Chapter], int, int]:
+    """Match the text of two editions and keep the chapters of the first.
 
+    Returns:
+        The chapters, the length of the matched text and the length of all text.
+    """
+    from bisect import bisect_right
 
-def continuous(
-    a: Book, b: Book, semantic: bool = False, progress: Progress = lambda message: None
-) -> Book:
-    """Match overlapping windows of text independently of source chapter boundaries."""
-    from bisect import bisect_left
-    from itertools import accumulate
+    from . import bitext
 
-    if len(a["langs"]) != 1 or len(b["langs"]) != 1 or a["langs"] == b["langs"]:
-        raise ValueError("Choose two single-language editions in different languages.")
-    left, right = _passages(a), _passages(b)
-    if not left or not right:
+    sides, starts = [], []
+    for chapters in (left, right):
+        lines: list[str] = []
+        first = []
+        for c in chapters:
+            first.append(len(lines))
+            lines.extend(paragraphs(c))
+        sides.append(bitext.split(lines))
+        starts.append(first)
+    x, y = sides
+    if not x or not y:
         raise ValueError("Both editions need readable text.")
-    encoder = None
-    if semantic:
-        from .matching import Encoder
 
-        progress("Loading multilingual MiniLM…")
-        encoder = Encoder()
-    x, y = [list(accumulate(map(len, side), initial=0)) for side in (left, right)]
-    i = j = 0
-    chapters = []
-    # Only commit the leading part of each window. Lookahead lets the next
-    # window start on a matched boundary instead of a fixed paragraph number.
-    while i < len(left) and j < len(right):
-        progress(f"Matching text · {100 * (i + j) // (len(left) + len(right))}%")
+    def chapter(side: int, sentence: int) -> int:
+        return bisect_right(starts[side], sides[side][sentence].paragraph) - 1
 
-        def fraction(offset: int, lengths: Sequence[int]) -> float:
-            return (
-                lengths[min(offset + 96, len(lengths) - 1)] - lengths[offset]
-            ) / max(1, lengths[-1] - lengths[offset])
-
-        share = min(fraction(i, x), fraction(j, y))
-
-        def window(offset: int, side: list[str], lengths: Sequence[int]) -> list[str]:
-            if share >= 1:
-                return side[offset:]
-            end = bisect_left(
-                lengths,
-                lengths[offset] + share * (lengths[-1] - lengths[offset]),
-                offset + 1,
-            )
-            return side[offset : min(end, len(side) - 1)]
-
-        # Avoid exhausting one side before the other, even for extreme layouts.
-        if min(len(left) - i, len(right) - j) == 1:
-            x_part, y_part = left[i:], right[j:]
-        else:
-            x_part, y_part = window(i, left, x), window(j, right, y)
-
-        def pack(items: list[str], limit: int) -> list[str]:
-            if len(items) <= limit:
-                return items
-            stride = math.ceil(len(items) / limit)
-            return [
-                "\n\n".join(items[k : k + stride]) for k in range(0, len(items), stride)
-            ]
-
-        x_part, y_part = pack(x_part, 3 * len(y_part)), pack(y_part, 3 * len(x_part))
-        rows = align(
-            x_part, y_part, encoder.similarities(x_part, y_part) if encoder else None
+    links = []
+    for a, b, c, d in bitext.match(
+        x, y, encoder.embed if encoder else None, lambda n: progress(f"{n:.0%}")
+    ):
+        # Recordings belong to a chapter, so its text must stay together.
+        cuts = [k for k in range(a + 1, b) if chapter(0, k) != chapter(0, k - 1)]
+        for start, stop in zip([a, *cuts], [*cuts, b]):
+            links.append((start, stop, c, d))
+            c = d
+    # Text found only in the second edition stays with the chapter before it.
+    groups: list[list[bitext.Link]] = [[] for _ in left]
+    current = chapter(0, 0)
+    for part in links:
+        if part[1] > part[0]:
+            current = chapter(0, part[0])
+        groups[current].append(part)
+    lengths = Counter(chapter(1, n) for n in range(len(y)))
+    result = []
+    matched = 0
+    for original, group in zip(left, groups):
+        if not group:
+            continue
+        rows: list[Row] = []
+        paragraph = -1
+        for a, b, c, d in bitext.rows(group, x, y):
+            starting = b == a or x[a].paragraph != paragraph
+            paragraph = x[b - 1].paragraph if b > a else paragraph
+            row = [bitext.join(x[a:b]), bitext.join(y[c:d]), starting]
+            rows.append(row)
+            if row[0] and row[1]:
+                matched += len(row[0]) + len(row[1])
+        sources = [(0, original)]
+        title = original["title"]
+        # The other recording fits only if the same text forms a chapter there.
+        c, d = group[0][2], group[-1][3]
+        if d > c:
+            k = chapter(1, c)
+            whole = c == 0 or chapter(1, c - 1) != k
+            whole &= d == len(y) or chapter(1, d) != k
+            if whole and chapter(1, d - 1) == k:
+                sources.append((1, right[k]))
+        # Name the chapter there that shares most of the text with this one.
+        inside = Counter(chapter(1, n) for n in range(c, d))
+        if inside:
+            k, count = inside.most_common(1)[0]
+            if 2 * count > max(lengths[k], d - c):
+                title += " / " + right[k]["title"]
+        timings = {}
+        audio: dict[str, str] = {}
+        for side, source in sources:
+            audio.update(source["audio"])
+            cues = remap_times(source, rows, side, langs[side])
+            if cues:
+                timings[langs[side]] = cues
+        result.append(
+            {"title": title, "rows": rows, "audio": audio, "timings": timings}
         )
-        if share < 1 and min(len(left) - i, len(right) - j) > 1:
-            rows = rows[: max(1, len(rows) * 2 // 3)]
-        i += sum(row[0].count("\n\n") + 1 for row in rows)
-        j += sum(row[1].count("\n\n") + 1 for row in rows)
-        chapters.append(
-            {"title": f"Section {len(chapters) + 1}", "rows": rows, "audio": {}}
-        )
-    if i != len(left) or j != len(right):
-        raise ValueError("Could not match the entire text.")
-    return {
-        "title": a["title"] + " / " + b["title"],
-        "author": a.get("author", ""),
-        "langs": a["langs"] + b["langs"],
-        "chapters": chapters,
-        "note": "Continuous text · approximate matches",
-    }
+    total = sum(len(s.text) for side in sides for s in side)
+    return result, min(matched, total), total
 
 
 def pair(
     a: Book,
     b: Book,
-    mapping: Sequence[tuple[int, Chapter]] | None,
+    mapping: Sequence[tuple[int, Chapter]] | None = None,
     semantic: bool = False,
     progress: Progress = lambda message: None,
 ) -> Book:
     """Combine two single-language editions into a bilingual book.
 
+    Sentences are matched in order, so the editions may break paragraphs and mark
+    dialogue differently. All text of both editions is kept.
+
     Args:
-        a: First edition.
+        a: First edition. The result follows its chapters and paragraphs.
         b: Second edition, in another language.
         mapping: Chapter index in ``a`` with the matching chapter of ``b``.
-            Pass None to ignore chapters and match the continuous text.
-        semantic: Compare meaning as well as paragraph length.
+            Pass None to match the whole text.
+        semantic: Compare meaning as well as names and length.
         progress: Receives status messages.
 
     Raises:
-        ValueError: If the languages or paragraph counts do not fit.
+        ValueError: If the languages do not fit or an edition has no text.
     """
-    if mapping is None:
-        return continuous(a, b, semantic, progress)
     if len(a["langs"]) != 1 or len(b["langs"]) != 1 or a["langs"] == b["langs"]:
         raise ValueError("Choose two single-language editions in different languages.")
+    parts = [(a["chapters"], b["chapters"])]
+    if mapping is not None:
+        parts = [([a["chapters"][i]], [right]) for i, right in mapping]
     # Check every selection before spending time running the encoder.
-    pairs = []
-    for i, right in mapping:
-        left = a["chapters"][i]
-        x, y = paragraphs(left), paragraphs(right)
-        if (
-            not x
-            or not y
-            or len(x) * len(y) > 200000
-            or max(len(x), len(y)) > 3 * min(len(x), len(y))
-        ):
+    for n, sides in enumerate(parts, 1):
+        if not all(any(row[0].strip() for c in s for row in c["rows"]) for s in sides):
             raise ValueError(
-                f"Check match {len(pairs) + 1} before pairing. "
-                f"Paragraph counts differ or exceed the alignment limit for “{left['title']}” ({len(x)}) and “{right['title']}” ({len(y)}). "
-                "Adjust the chapter range or choose Match continuous text."
+                f"Match {n} has a chapter without text. Choose other chapters."
+                if mapping
+                else "Both editions need readable text."
             )
-        pairs.append((left, right, x, y))
-    chapters = []
     encoder = None
     if semantic:
         from .matching import Encoder
 
         progress("Loading multilingual MiniLM…")
         encoder = Encoder()
-    for left, right, x, y in pairs:
-        progress(f"Pairing chapter {len(chapters) + 1} of {len(pairs)}")
-        rows = align(x, y, encoder.similarities(x, y) if encoder else None)
-        timings = {}
-        for index, (original, lang) in enumerate(
-            ((left, a["langs"][0]), (right, b["langs"][0]))
-        ):
-            cues = remap_times(original, rows, index, lang)
-            if cues:
-                timings[lang] = cues
-        chapters.append(
-            {
-                "timings": timings,
-                "title": left["title"] + " / " + right["title"],
-                "rows": rows,
-                "audio": {**left["audio"], **right["audio"]},
-            }
+    chapters = []
+    matched = total = 0
+    langs = a["langs"] + b["langs"]
+    for n, (left, right) in enumerate(parts, 1):
+        label = f"Matching chapter {n} of {len(parts)}" if mapping else "Matching text"
+        progress(label)
+        found, good, size = _match(
+            left, right, langs, encoder, lambda share: progress(f"{label} · {share}")
         )
+        chapters.extend(found)
+        matched += good
+        total += size
     return {
         "title": a["title"] + " / " + b["title"],
         "author": a.get("author", ""),
-        "langs": a["langs"] + b["langs"],
+        "langs": langs,
         "chapters": chapters,
-        "note": "Approximate paragraph matches · " + b["title"],
+        "note": f"{matched / max(1, total):.0%} of the text matched · " + b["title"],
     }
 
 
@@ -525,6 +512,20 @@ def translate(
             )
             row[1] = models.translate_full(row[0], fn)
     book.update(langs=[source, target], note=f"Translated with {model}")
+    return book
+
+
+def primary_first(book: Book, lang: str) -> Book:
+    """Swap the columns of a bilingual book so that ``lang`` comes first.
+
+    Books with synchronized EPUB audio stay as they are, because the audio clips
+    belong to the first column.
+    """
+    rows = [row for c in book["chapters"] for row in c["rows"]]
+    if book["langs"][0].split("-")[0] != lang and not any(len(r) > 3 for r in rows):
+        book["langs"].reverse()
+        for r in rows:
+            r[0], r[1] = r[1], r[0]
     return book
 
 
@@ -751,40 +752,3 @@ def wordlist(path: Path) -> dict[str, list[str]]:
             if values:
                 entries[word.lower()] = list(dict.fromkeys(values))[:12]
     return entries
-
-
-GROUPS = [(1, 1), (1, 2), (2, 1), (1, 3), (3, 1)]
-
-
-def align(
-    a: Sequence[str],
-    b: Sequence[str],
-    similarities: Mapping[tuple[int, int], Any] | None = None,
-) -> list[Row]:
-    """Minimum-cost monotonic paragraph groups, retaining every paragraph."""
-    ratio = sum(map(len, b)) / sum(map(len, a))
-    costs: dict[tuple[int, int], float] = {(0, 0): 0}
-    steps = {}
-    for i in range(1, len(a) + 1):
-        for j in range(1, len(b) + 1):
-            for m, n in GROUPS:
-                prev = (i - m, j - n)
-                if prev not in costs:
-                    continue
-                x = sum(map(len, a[i - m : i])) * ratio
-                y = sum(map(len, b[j - n : j]))
-                distance = (x - y) ** 2 / max(1, x + y)
-                if similarities is not None:
-                    similarity = float(similarities[m, n][prev])
-                    distance = 0.12 * distance + 25 * (m + n) * (1 - similarity)
-                cost = costs[prev] + distance + 14 * (m + n - 2)
-                if cost < costs.get((i, j), math.inf):
-                    costs[i, j] = cost
-                    steps[i, j] = prev
-    rows = []
-    i, j = len(a), len(b)
-    while i or j:
-        u, v = steps[i, j]
-        rows.append(["\n\n".join(a[u:i]), "\n\n".join(b[v:j]), True])
-        i, j = u, v
-    return rows[::-1]

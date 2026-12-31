@@ -2,13 +2,14 @@ import io
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 import wave
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from libris import catalog, live, reader
+from libris import catalog, jobs, live, reader
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -19,7 +20,9 @@ CSV = """Text#,Type,Issued,Title,Language,Authors,Subjects,LoCC,Bookshelves
 """
 
 
-class CatalogTests(unittest.TestCase):
+class LibraryCase(unittest.TestCase):
+    """Use a temporary shelf and refuse every download."""
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -28,6 +31,9 @@ class CatalogTests(unittest.TestCase):
             p = patch.object(obj, key, self.root)
             p.start()
             self.addCleanup(p.stop)
+        p = patch.object(catalog, "urlopen", side_effect=AssertionError("network"))
+        p.start()
+        self.addCleanup(p.stop)
         (self.root / "pg.csv").write_text(CSV, encoding="utf-8")
         self.book = {
             "title": "Test",
@@ -35,6 +41,8 @@ class CatalogTests(unittest.TestCase):
             "chapters": [{"title": "One", "rows": [["Hello.", "", True]], "audio": {}}],
         }
 
+
+class CatalogTests(LibraryCase):
     def test_related_and_ranking(self):
         entries = catalog.gutenberg()
         self.assertEqual(catalog.matches(entries, "es", "extrano")[0][0], "62627")
@@ -177,93 +185,387 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(list(chapter["audio"]), ["es"])
         self.assertEqual(chapter["timings"], {"es": [[0, 0, 0, 1]]})
 
-    @patch(
-        "libris.jobs.run", new=lambda job, progress, cancelled: job.execute(progress)
-    )
-    def test_desktop_results(self):
-        from libris.gui import QApplication, Window
-        from libris.library import Library, Mapping
+    def test_search_job(self):
+        entry = catalog.gutenberg()[0]
+        with patch.object(catalog, "request", side_effect=OSError("offline")):
+            self.assertEqual(
+                jobs.search("43", ["en"], False)[0][0][0][0]["entry"], entry
+            )
+            with patch.object(catalog, "gutenberg", side_effect=OSError("no list")):
+                results, warning = jobs.search("Jekyll", ["en", "es"], False)
+        self.assertEqual(results, [([], 0), ([], 0)])
+        self.assertIn("no list", warning)
+        self.assertIn("offline", warning)
 
-        app = QApplication.instance() or QApplication([])
-        window = Window()
-        dialog = Library(window)
-
-        def wait():
-            deadline = time.monotonic() + 8
-            while dialog.busy() and time.monotonic() < deadline:
-                app.processEvents()
-                time.sleep(0.005)
-            self.assertFalse(dialog.busy())
-
-        dialog.query.setText("43")
-        dialog.search()
-        wait()
-        self.assertEqual(dialog.editions[0].count(), 1)
+    def test_recordings_by_author_and_title(self):
+        found = {True: [{"id": "1"}, {"id": "2"}], False: [{"id": "2"}, {"id": "3"}]}
         with patch.object(
-            catalog,
-            "recordings",
-            return_value=[
-                {
-                    "id": "1",
-                    "title": "Jekyll",
-                    "num_sections": 1,
-                    "totaltime": "1:00",
-                    "language": "Spanish",
-                }
-            ],
+            catalog, "recordings", side_effect=lambda query, author=False: found[author]
         ):
-            dialog.related(0)
-            wait()
-        self.assertIn("62627", dialog.editions[1].item(0).text())
-        self.assertEqual(dialog.recordings[1].count(), 1)
-        preview = Mapping(
-            dialog, self.book["chapters"], [("Intro", "a"), ("One", "b")], "Attach"
-        )
-        preview.right.setValue(2)
-        self.assertEqual(preview.mapping, [(0, ("One", "b"))])
-        preview.close()
-        dialog.close()
-        window.close()
+            self.assertEqual(
+                [x["id"] for x in jobs.recordings("Stevenson")], ["1", "2", "3"]
+            )
 
-    def test_in_window_navigation_and_continuous_option(self):
-        from libris.gui import QApplication, Window
-        from libris.library import Mapping
+    def test_primary_first(self):
+        self.book["langs"] = ["en", "es"]
+        self.book["chapters"][0]["rows"] = [["Hello.", "Hola.", True]]
+        book = catalog.primary_first(self.book, "en")
+        self.assertEqual(book["langs"], ["en", "es"])
+        book = catalog.primary_first(book, "es")
+        self.assertEqual(book["langs"], ["es", "en"])
+        rows = book["chapters"][0]["rows"]
+        self.assertEqual(rows, [["Hola.", "Hello.", True]])
+        # Clips of a synchronized EPUB belong to the first column.
+        rows[0].append(["audio.mp3", 0, 1])
+        self.assertEqual(catalog.primary_first(book, "en")["langs"], ["es", "en"])
 
-        app = QApplication.instance() or QApplication([])
-        window = Window()
-        window.open_reader()
-        self.assertEqual(window.pages.currentIndex(), 1)
-        self.assertIs(window.library.window(), window)
-        dialog = Mapping(
-            window.library,
-            self.book["chapters"],
-            self.book["chapters"],
-            "Pair chapters",
-        )
-        self.assertTrue(dialog.continuous.isChecked())
-        self.assertIsNone(dialog.mapping)
-        dialog.continuous.setChecked(False)
-        self.assertEqual(dialog.mapping, [(0, self.book["chapters"][0])])
-        dialog.close()
-        window.show_translator()
-        self.assertEqual(window.pages.currentIndex(), 0)
-        window.close()
-        app.processEvents()
+    def test_remove_book(self):
+        keys = []
+        for title in ("A", "B", "C"):
+            reader.publish(self.root, {**self.book, "title": title})
+            shelf = json.loads((self.root / "library.json").read_bytes())
+            keys.append(shelf["current"])
+        for key, left, current in (
+            (keys[0], keys[1:], keys[2]),
+            (keys[2], keys[1:2], keys[1]),
+            (keys[1], [], None),
+        ):
+            reader.remove(self.root, key)
+            shelf = json.loads((self.root / "library.json").read_bytes())
+            self.assertEqual((list(shelf["books"]), shelf["current"]), (left, current))
 
-    @patch(
-        "libris.jobs.run", new=lambda job, progress, cancelled: job.execute(progress)
-    )
-    def test_export_book_dialog(self):
-        from PySide6.QtWidgets import QMessageBox
+
+@patch("libris.jobs.run", new=lambda job, progress, cancelled: job.execute(progress))
+class WindowTests(LibraryCase):
+    def setUp(self):
+        from PySide6.QtCore import QSettings
 
         from libris.gui import QApplication, Window
         from libris.library import Library
 
-        app = QApplication.instance() or QApplication([])
-        window = Window()
-        dialog = Library(window)
-        self.addCleanup(window.close)
-        self.addCleanup(dialog.close)
+        super().setUp()
+        self.app = QApplication.instance() or QApplication([])
+        self.settings = QSettings(
+            str(self.root / "settings.ini"), QSettings.Format.IniFormat
+        )
+        self.window = Window(self.settings)
+        self.dialog = Library(self.window)
+        self.dialog.set_languages("es", "en")
+        self.addCleanup(self.window.close)
+        self.addCleanup(self.dialog.close)
+
+    def wait(self):
+        deadline = time.monotonic() + 8
+        while self.dialog.busy() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.005)
+        self.assertFalse(self.dialog.busy())
+
+    def edition(self, lang, text, **details):
+        """Return a book with one chapter in one language."""
+        chapter = {"title": "One", "rows": [[text, "", True]], "audio": {}}
+        return {"title": lang, "langs": [lang], "chapters": [chapter], **details}
+
+    def shown(self):
+        return self.dialog.tabs.currentWidget().widget()
+
+    def test_search_and_use(self):
+        dialog, find = self.dialog, self.dialog.find
+        docs = [{"key": "/works/OL1W", "title": "Jekyll", "ebook_access": "public"}]
+        with patch.object(
+            catalog,
+            "request",
+            side_effect=lambda url: io.BytesIO(json.dumps({"docs": docs}).encode()),
+        ):
+            find.query.setText("extraño")
+            find.search()
+            self.wait()
+        self.assertEqual([len(hits) for hits in find.hits], [2, 2])
+        self.assertEqual(find.hits[0][0]["entry"][0], "62627")
+        self.assertIn("SPANISH · 2", find.captions[0].text())
+        self.assertIn("Same author", find.lists[1].item(0).text())
+        # Open Library has no download, so it only offers its page.
+        find.lists[0].setCurrentRow(1)
+        self.assertFalse(find.keeps[0].isEnabled())
+        with patch("libris.page_find.QDesktopServices.openUrl") as browser:
+            find.use(0)
+        self.assertEqual(
+            browser.call_args.args[0].toString(), "https://openlibrary.org/works/OL1W"
+        )
+        self.assertIsNone(dialog.create.slots[0].book)
+        with patch.object(
+            catalog, "edition", return_value=self.edition("en", "Hello.")
+        ) as download:
+            find.use(1)
+            self.wait()
+        self.assertEqual(download.call_args.args[1:], ("en", "es"))
+        self.assertEqual(download.call_args.args[0][0], "43")
+        self.assertIsNotNone(dialog.create.slots[1].book)
+        self.assertIs(self.shown(), dialog.create)
+        dialog.set_languages("es", "de")
+        self.assertEqual(find.hits, [[], []])
+        self.assertEqual(find.lists[0].count(), 0)
+
+    def test_recordings_in_the_chosen_language(self):
+        dialog, audio = self.dialog, self.dialog.audio
+        self.book.update(langs=["en", "es"], gutenberg="43")
+        dialog.save(self.book)
+        found = [
+            {
+                "id": str(i),
+                "title": title,
+                "language": language,
+                "num_sections": 1,
+                "totaltime": "1:00",
+                "url_text_source": f"https://www.gutenberg.org/ebooks/{number}",
+            }
+            for i, (title, language, number) in enumerate(
+                [
+                    ("Other", "English", 1),
+                    ("Same", "English", 43),
+                    ("Uno", "Spanish", 2),
+                ]
+            )
+        ]
+        with patch.object(catalog, "recordings", return_value=found):
+            audio.term.setText("Stevenson")
+            audio.search()
+            self.wait()
+        self.assertEqual([x["title"] for x in audio.hits], ["Same", "Other"])
+        audio.side.setCurrentIndex(audio.side.findData("es"))
+        self.assertEqual([x["title"] for x in audio.hits], ["Uno"])
+        self.assertEqual(audio.recordings.count(), 1)
+
+    def test_chapter_mapping(self):
+        from libris.widgets import Mapping
+
+        chapters = self.book["chapters"]
+        tracks = [("Intro", "a"), ("One", "b")]
+        for right, start, expected in (
+            (tracks, 0, ("Intro", "a")),
+            (tracks, 1, ("One", "b")),
+            (chapters, 0, chapters[0]),
+        ):
+            dialog = Mapping(self.dialog, chapters, right, "Attach")
+            dialog.right.setCurrentIndex(start)
+            self.assertEqual(dialog.mapping, [(0, expected)])
+            dialog.close()
+        titles = ["Prologue", "One", "Two"]
+        story = [{**chapters[0], "title": t} for t in titles]
+        dialog = Mapping(
+            self.dialog, story, [{**chapters[0], "title": "Credits"}, *story], "Pair"
+        )
+        self.assertEqual(dialog.mapping, list(enumerate(story)))
+        dialog.close()
+
+    def test_navigation(self):
+        self.window.open_reader()
+        self.assertEqual(self.window.pages.currentIndex(), 1)
+        self.assertIs(self.window.library.window(), self.window)
+        self.window.show_translator()
+        self.assertEqual(self.window.pages.currentIndex(), 0)
+        for page in ("create", "find", "audio", "words", "home"):
+            self.dialog.show_page(getattr(self.dialog, page))
+            self.assertIs(self.shown(), getattr(self.dialog, page))
+
+    def test_status_is_cleared_unless_busy(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        dialog = self.dialog
+        dialog.resize(900, 600)
+        dialog.show()
+        dialog.status.setText("Old message")
+        bar = dialog.tabs.tabBar()
+        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(2).center())
+        self.assertIs(self.shown(), dialog.find)
+        self.assertEqual(dialog.status.text(), "")
+        release = threading.Event()
+        self.addCleanup(release.set)
+        dialog.task("Working…", lambda p: release.wait(8), lambda value: None)
+        dialog.tabs.tabBarClicked.emit(0)
+        self.assertEqual(dialog.status.text(), "Working…")
+        release.set()
+        self.wait()
+
+    def test_languages(self):
+        dialog = self.dialog
+        for side, code, expected in (
+            (0, "en", ["en", "es"]),
+            (1, "en", ["es", "en"]),
+            (1, "de", ["es", "de"]),
+            (1, "es", ["de", "es"]),
+        ):
+            dialog.lang[side].setCurrentIndex(dialog.lang[side].findData(code))
+            self.assertEqual(dialog.codes(), expected)
+            self.assertEqual(
+                [self.settings.value(k) for k in ("primary", "secondary")], expected
+            )
+        self.assertIn("GERMAN", dialog.create.slots[0].heading.text())
+        self.assertIn("GERMAN → SPANISH", dialog.words.lines[0][0].text())
+
+    def test_swap(self):
+        dialog, slots = self.dialog, self.dialog.create.slots
+        slots[0].fill(self.edition("es", "Hola."), "from my books", "key")
+        slots[1].fill(self.edition("en", "Hello."), "file.txt", from_file=True)
+        slots[1].author.setText("Edited")
+        dialog.swap()
+        self.assertEqual(dialog.codes(), ["en", "es"])
+        self.assertEqual([s.edition()["langs"] for s in slots], [["en"], ["es"]])
+        self.assertEqual(slots[0].edition()["author"], "Edited")
+        self.assertEqual((slots[0].from_file, slots[1].key), (True, "key"))
+        slots[1].clear()
+        dialog.swap()
+        self.assertEqual([bool(s.book) for s in slots], [False, True])
+        self.assertIn("Spanish", slots[0].hint.text())
+
+    def test_editions_follow_the_language_of_the_other_side(self):
+        dialog, slots = self.dialog, self.dialog.create.slots
+        for from_file in (True, False):
+            for side, code in ((0, "en"), (1, "es")):
+                with self.subTest(from_file=from_file, side=side):
+                    dialog.set_languages("es", "en")
+                    slots[0].fill(self.edition("es", "Hola."), "", "a", from_file)
+                    slots[1].fill(self.edition("en", "Hello."), "", "b", from_file)
+                    dialog.lang[side].setCurrentIndex(dialog.lang[side].findData(code))
+                    self.assertEqual(dialog.codes(), ["en", "es"])
+                    self.assertEqual([slot.key for slot in slots], ["b", "a"])
+                    books = [slot.edition() for slot in slots]
+                    self.assertEqual([b["langs"] for b in books], [["en"], ["es"]])
+                    self.assertEqual(
+                        [b["chapters"][0]["rows"][0][0] for b in books],
+                        ["Hello.", "Hola."],
+                    )
+
+    def test_slot_from_file(self):
+        dialog, slot = self.dialog, self.dialog.create.slots[0]
+        path = self.root / "Stevenson_-_Classics_-_Doctor Jekyll.txt"
+        path.write_text("Hola.", encoding="utf-8")
+        example = (
+            Path(__file__).resolve().parents[1] / "examples/story.en-es.bilingual.html"
+        )
+        for name, filled in (("", False), (example, False), (path, True)):
+            with patch(
+                "libris.page_create.QFileDialog.getOpenFileName",
+                return_value=(str(name), ""),
+            ):
+                slot.choose_file()
+            self.wait()
+            self.assertEqual(slot.book is not None, filled)
+            self.assertEqual("bilingual" in dialog.status.text(), name == example)
+        book = slot.edition()
+        self.assertEqual(
+            (book["title"], book["author"], book["langs"]),
+            ("Doctor Jekyll", "Stevenson", ["es"]),
+        )
+        self.assertEqual(book["chapters"][0]["rows"][0][0], "Hola.")
+        self.assertIn(path.name, slot.origin.text())
+        # The file has no language of its own, but a book from the shelf does.
+        dialog.set_languages("fr", "en")
+        self.assertEqual(slot.edition()["langs"], ["fr"])
+        slot.fill(self.edition("fr", "Salut."), "from my books", "key")
+        dialog.set_languages("es", "en")
+        self.assertIsNone(slot.book)
+
+    def test_slot_from_shelf_and_online(self):
+        dialog, slots = self.dialog, self.dialog.create.slots
+        slots[0].list_shelf()
+        (nothing,) = slots[0].shelf_menu.actions()
+        self.assertFalse(nothing.isEnabled())
+        dialog.save(self.edition("es", "Hola.", title="Día & noche", author="Poe"))
+        dialog.save(self.edition("en", "Hello."))
+        dialog.save({**self.book, "langs": ["es", "en"]})
+        slots[0].list_shelf()
+        (action,) = slots[0].shelf_menu.actions()
+        self.assertEqual(action.text(), "Día && noche — Poe")
+        action.trigger()
+        self.assertEqual(slots[0].title.text(), "Día & noche")
+        self.assertIn(slots[0].key, dialog.books)
+        # The other edition is found by what is known about this one.
+        with patch.object(jobs, "search", return_value=([([], 0), ([], 0)], "")) as run:
+            slots[1].find_online()
+            self.wait()
+        self.assertIs(self.shown(), dialog.find)
+        self.assertEqual(run.call_args.args[:2], ("Poe", ["es", "en"]))
+
+    def test_two_editions_are_paired(self):
+        dialog, create = self.dialog, self.dialog.create
+        self.assertFalse(create.start.isEnabled())
+        with patch.object(jobs, "translate") as translate:
+            for slot, lang, text in zip(
+                create.slots, ("es", "en"), ("Anna llegó.", "Anna came.")
+            ):
+                slot.fill(self.edition(lang, text), "")
+            create.semantic.setChecked(False)
+            create.start.click()
+            self.wait()
+        translate.assert_not_called()
+        book = dialog.book()
+        self.assertEqual(book["langs"], ["es", "en"])
+        self.assertEqual(
+            book["chapters"][0]["rows"], [["Anna llegó.", "Anna came.", True]]
+        )
+        self.assertIs(self.shown(), dialog.home)
+        self.assertEqual([s.book for s in create.slots], [None, None])
+        self.assertFalse(dialog.home.export.isHidden())
+
+    def test_one_edition_is_translated(self):
+        dialog, create = self.dialog, self.dialog.create
+        for side, source, target, text, expected in (
+            (0, "es", "en", "Hola.", ["Hola.", "<Hola.>", True]),
+            (1, "en", "es", "Hello.", ["<Hello.>", "Hello.", True]),
+        ):
+            with (
+                self.subTest(source=source),
+                patch.object(catalog, "pair") as pair,
+                patch(
+                    "libris.models.transformer", return_value=lambda line: f"<{line}>"
+                ) as loader,
+                patch.object(dialog.audio, "narrate_new") as narrate,
+            ):
+                create.use(self.edition(source, text), "")
+                self.assertIsNotNone(create.slots[side].book)
+                create.narrate.setChecked(True)
+                create.start.click()
+                self.wait()
+                pair.assert_not_called()
+                job = loader.call_args.args[0]
+                self.assertEqual((job.source, job.target), (source, target))
+                self.assertEqual(dialog.book()["langs"], ["es", "en"])
+                self.assertEqual(dialog.book()["chapters"][0]["rows"], [expected])
+                narrate.assert_called_once_with("es")
+
+    def test_shelf_page(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        dialog, home = self.dialog, self.dialog.home
+        self.assertEqual(home.stack.currentIndex(), 1)
+        dialog.save(self.edition("fr", "Salut."))
+        dialog.save({**self.book, "langs": ["es", "en"]})
+        self.assertEqual(home.list.topLevelItemCount(), 2)
+        self.assertEqual(home.list.currentItem().text(1), "ES + EN")
+        self.assertTrue(home.extend.isHidden())
+        home.list.setCurrentItem(home.list.topLevelItem(1))
+        self.assertEqual(dialog.book()["langs"], ["fr"])
+        self.assertTrue(home.export.isHidden())
+        # A third language becomes the primary one.
+        home.make_bilingual()
+        self.assertEqual(dialog.codes(), ["fr", "en"])
+        self.assertIsNotNone(dialog.create.slots[0].book)
+        for answer, left in (("No", 2), ("Yes", 1), ("Yes", 0)):
+            with patch(
+                "libris.page_books.QMessageBox.question",
+                return_value=QMessageBox.StandardButton[answer],
+            ):
+                home.remove()
+            self.assertEqual(len(dialog.books), left)
+        self.assertIsNone(dialog.book())
+        self.assertEqual(home.stack.currentIndex(), 1)
+
+    def test_export_book_dialog(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        dialog = self.dialog
 
         def export(name, chosen="", answer=QMessageBox.StandardButton.No):
             with (
@@ -276,11 +578,7 @@ class CatalogTests(unittest.TestCase):
                 ) as question,
             ):
                 dialog.export_book()
-                deadline = time.monotonic() + 8
-                while dialog.busy() and time.monotonic() < deadline:
-                    app.processEvents()
-                    time.sleep(0.005)
-                self.assertFalse(dialog.busy())
+                self.wait()
             return save, question
 
         dialog.save(self.book)
@@ -311,28 +609,20 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("Hola.", path.read_text(encoding="utf-8"))
 
     def test_voice_choices(self):
-        from libris.gui import QApplication, Window
-        from libris.library import Library
-
-        app = QApplication.instance() or QApplication([])
+        audio = self.dialog.audio
         self.book["langs"] = ["es", "hu"]
-        reader.publish(self.root, self.book)
-        window = Window()
-        dialog = Library(window)
-        self.addCleanup(window.close)
-        self.addCleanup(dialog.close)
+        self.dialog.save(self.book)
 
         def offered():
-            self.assertEqual(dialog.voice.currentText(), "")
-            return [dialog.voice.itemText(i) for i in range(dialog.voice.count())]
+            self.assertEqual(audio.voice.currentText(), "")
+            return [audio.voice.itemText(i) for i in range(audio.voice.count())]
 
         for lang, engine in (("hu", "omnivoice"), ("es", "timed")):
-            dialog.side.setCurrentIndex(dialog.side.findData(lang))
-            self.assertEqual(dialog.engine.currentData(), engine)
+            audio.side.setCurrentIndex(audio.side.findData(lang))
+            self.assertEqual(audio.engine.currentData(), engine)
             self.assertEqual(offered(), list(live.VOICES.get(lang, ())))
-        dialog.voice.setCurrentIndex(1)
-        dialog.engine.setCurrentIndex(dialog.engine.findData("omnivoice"))
+        audio.voice.setCurrentIndex(1)
+        audio.engine.setCurrentIndex(audio.engine.findData("omnivoice"))
         self.assertEqual(offered(), [])
-        dialog.voice.setEditText("calm narrator")
-        self.assertEqual(dialog.voice.currentText(), "calm narrator")
-        app.processEvents()
+        audio.voice.setEditText("calm narrator")
+        self.assertEqual(audio.voice.currentText(), "calm narrator")

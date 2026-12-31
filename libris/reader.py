@@ -11,6 +11,7 @@ import tarfile
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
 
@@ -430,6 +431,22 @@ def publish(
             shelf["words"][key] = entries
         else:
             shelf["words"].pop(key, None)
+    return _write_shelf(library, shelf)
+
+
+def remove(library: Path, key: str) -> None:
+    """Take a book off the shelf. Source files and recordings stay on disk."""
+    data = library / "library.json"
+    shelf = json.loads(data.read_text(encoding="utf-8"))
+    shelf["books"].pop(key, None)
+    if shelf.get("current") == key:
+        shelf["current"] = next(reversed(shelf["books"]), None)
+    _write_shelf(library, shelf)
+
+
+def _write_shelf(library: Path, shelf: dict[str, Any]) -> Path:
+    """Save the shelf data and rebuild the reader page."""
+    data = library / "library.json"
     payload = json.dumps(shelf, ensure_ascii=False, separators=(",", ":"))
     data.with_suffix(".tmp").write_text(payload, encoding="utf-8")
     data.with_suffix(".tmp").replace(data)

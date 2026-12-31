@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QWidget
+
+ARROW = Path(__file__).with_name("reader_assets").joinpath("arrow.png").as_posix()
 
 
 class BookMark(QWidget):
@@ -102,6 +106,8 @@ def stylesheet(dark: bool, mode: str | None = None) -> str:
     QLabel#number {{color:{("#ff805b" if dark else "#ad310b")};font:bold 13px "DejaVu Sans Mono","Consolas",monospace;}}
     QLineEdit,QComboBox,QTextEdit {{background:{field};border:1px solid {edge};border-radius:7px;padding:10px 14px;selection-background-color:#176e6c;selection-color:white;}}
     QLineEdit,QTextEdit {{placeholder-text-color:{muted};}}
+    QComboBox::drop-down {{border:0;width:30px;}}
+    QComboBox::down-arrow {{image:url("{ARROW}");width:12px;height:12px;}}
     QComboBox QAbstractItemView::item {{padding:7px 12px;}}
     QComboBox QAbstractItemView {{background:{field};color:{ink};selection-background-color:{teal};selection-color:#10100f;outline:0;}}
     QPushButton {{background:{key};color:#211f17;border:1px solid {shadow};border-bottom:4px solid {shadow};
@@ -121,5 +127,28 @@ def stylesheet(dark: bool, mode: str | None = None) -> str:
     QProgressBar::chunk {{background:{teal};border-radius:3px;}}
     QLineEdit:focus,QComboBox:focus,QTextEdit:focus,QPushButton:focus,QCheckBox:focus::indicator {{border-color:{teal};}}
     QLineEdit:disabled,QComboBox:disabled,QPushButton:disabled {{color:{muted};background:{panel};border-color:{edge};}}
+    QPushButton#primary:disabled {{color:{muted};background:{panel};border-color:{edge};}}
+    QSpinBox {{background:{field};border:1px solid {edge};border-radius:7px;padding:9px 12px;min-width:56px;}}
+    QScrollBar:vertical {{background:transparent;width:12px;margin:0;}}
+    QScrollBar:horizontal {{background:transparent;height:12px;margin:0;}}
+    QScrollBar::handle {{background:{edge};border-radius:4px;margin:2px;min-height:28px;min-width:28px;}}
+    QScrollBar::handle:hover {{background:{muted};}}
+    QScrollBar::add-line,QScrollBar::sub-line {{width:0;height:0;}}
+    QScrollBar::add-page,QScrollBar::sub-page {{background:transparent;}}
+    QListWidget,QTreeWidget,QTableWidget {{background:{field};border:1px solid {edge};border-radius:8px;outline:0;}}
+    QListWidget::item {{padding:8px 10px;border-bottom:1px solid {edge};}}
+    QTreeWidget::item,QTableWidget::item {{padding:9px 8px;}}
+    QListWidget::item:selected,QTreeWidget::item:selected {{background:#176e6c;color:white;}}
+    QHeaderView {{background:{field};}}
+    QHeaderView::section {{background:{field};color:{muted};border:0;border-bottom:1px solid {edge};padding:9px 8px;font-size:13px;}}
+    QTabWidget::pane {{border:0;border-top:1px solid {line};}}
+    QTabBar {{qproperty-drawBase:0;}}
+    QTabBar::tab {{color:{muted};border:0;border-bottom:3px solid transparent;padding:10px 14px;margin-right:4px;font-weight:bold;}}
+    QTabBar::tab:hover {{color:{ink};}}
+    QTabBar::tab:selected {{color:{ink};border-bottom-color:{teal};}}
+    QMenu {{background:{field};color:{ink};border:1px solid {line};padding:6px;}}
+    QMenu::item {{padding:8px 18px;border-radius:5px;}}
+    QMenu::item:selected {{background:#176e6c;color:white;}}
+    QMenu::item:disabled {{color:{muted};}}
     QToolTip {{background:{field};color:{ink};border:1px solid {line};padding:5px;}}
     """

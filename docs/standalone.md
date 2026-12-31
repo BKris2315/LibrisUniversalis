@@ -26,7 +26,7 @@ The development build uses a local test signing key. Keep the key for subsequent
 
 ## Move a shelf
 
-In the desktop translator, choose **Library → Export shelf** and a new ZIP filename. Copy it to the other device, then select **Add files** there. The archive contains all books in the desktop translator's shelf, dictionaries, thesauri and referenced audio. Keep it private. The terminal equivalent is
+In the desktop translator, choose **Library → My books → Copy all to another device** and a new ZIP filename. Copy it to the other device, then select **Add files** there. The archive contains all books in the desktop translator's shelf, dictionaries, thesauri and referenced audio. Keep it private. The terminal equivalent is
 
 ```sh
 python -m libris pack MyLibrary.zip

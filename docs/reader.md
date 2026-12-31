@@ -32,52 +32,54 @@ The bar above the playback controls shows the current passage and chapter, plus 
 
 ## Opening large books
 
-For ordinary EPUBs, the reader loads XHTML in spine order, with Pandoc as a fallback. Text PDFs use Poppler’s `pdftotext` when available. Reading and pairing use paragraphs. Sentence splitting runs when you request translation. Narrated EPUBs keep their timed fragments.
+For ordinary EPUBs, the reader loads XHTML in spine order, with Pandoc as a fallback. Text PDFs use Poppler’s `pdftotext` when available. Reading uses paragraphs. Libris splits them into sentences when you translate a book or match two editions. Narrated EPUBs keep their timed fragments.
 
-**Library → Read** reuses the saved reader page while the shelf and reader files are unchanged. Long chapters load more rows as you scroll. Browser Find only searches the rows already loaded. Use the chapter menu to jump between sections.
+**My books → Read** reuses the saved reader page while the shelf and reader files are unchanged. Long chapters load more rows as you scroll. Browser Find only searches the rows already loaded. Use the chapter menu to jump between sections.
 
-## Find editions and recordings
+## Make a bilingual book
 
-Open **LIBRARY** in the desktop app. Set **Source** and **Target**. The language selectors control discovery, and **Active book** selects the edition that will receive audio or supply text. **Read** opens it in the same window.
+Open **LIBRARY** and set your two languages at the top. **Primary** is the language you want to read. **Secondary** is the one you know, used for the translation and word meanings. **⇄** swaps the languages together with the editions you have chosen.
 
-![Libris Library with English and Spanish LibriVox results](images/library.png)
+![New bilingual book with a Spanish and an English edition](images/library.png)
 
-1. **Start from a file** with **Add local file**. Choose the file's language as Source before importing. Select **Gutenberg → Find for active book**. The app searches by title and uses author metadata when available. Edit the search if the filename is unhelpful.
-2. **Or start from the catalogue**. Under **Gutenberg**, leave the search blank to browse books by language, or enter an author, title words or Gutenberg number. Use the arrows to page through 100 results at a time. **Refresh** fetches a new copy of the [Gutenberg catalogue](https://www.gutenberg.org/ebooks/offline_catalogs.html).
-3. **Find related** uses the selected author to look for other editions in both languages and requests [LibriVox projects](https://librivox.org/api/info). It ranks Gutenberg books by shared subjects and title words. LibriVox lists exact Gutenberg source links first, followed by overlapping titles. Chapter count helps break ties. Other works by the author remain visible because translated titles can differ completely. Check the translator and narrator on **LibriVox page**. Results are suggestions and a search covers up to 500 LibriVox projects.
-4. **Add edition** imports the selected EPUB into the shelf. To combine existing texts, import both editions, switch **Active book** to the first, then select the second under **Pair and create → Pair chapters**. Adjust both starts and the count. Only the displayed chapter pairs become part of the new bilingual book. Original editions stay on the shelf. Check **Compare meaning** to combine paragraph lengths with semantic similarity.
-5. **LibriVox → Match and download** previews the track list for the selected recording. Set the book start, recording start and count. Verify the last match too. Confirm to download the selected MP3s from Internet Archive and attach them in order. Repeat for the other language. This requires one track per selected chapter. You can attach a smaller range, then repeat for another range. Tracks spanning several chapters require separate editing or alignment.
+1. Open **New bilingual book**.
+2. Choose the book in your primary language, your secondary language or both. Each side accepts a file (**Choose a file…**), a book from the shelf (**From my books**) or a search result (**Find online…**). Correct the title and author if the file name is unhelpful.
+3. Select **Create book**. With two editions, Libris matches them. If you left one side empty, the model under **Translate with** translates the other one.
 
-For the supplied *Jekyll and Hyde* demo, **Find for active book** should surface English LibriVox project 2454 and Spanish project 12772. The demo has ten chapters. English starts at track 1 and Spanish at track 2, after the introduction. For a fresh import of Gutenberg 43 and 62627, the story starts at book sections 3 and 4 respectively in the editions tested. Check the titles in the preview because editions change.
+The new book appears under **My books**. The editions you started from are not changed.
 
-### Pair a published translation
+### How two editions are matched
 
-1. In **Library → Add local file**, confirm the author and title. Enter the published title in the target language if known. With catalogue search enabled the app checks Gutenberg and LibriVox. Providing the alternate title also starts an edition search after those checks.
-2. Open **Editions** to refine the search or repeat it for another language. Try just the author if the titles differ. **Find editions** searches the local Gutenberg catalogue and queries Open Library. Online searches share search terms and language with the providers. Book text stays local.
-3. Choose **Download and pair** for a Gutenberg EPUB. **Open listing** opens a provider page. Check the language, edition and availability there. A loan may only work inside the provider's reader. Use **Pair local file** with an accessible unencrypted edition, including one obtained elsewhere.
-4. Confirm both starting chapters and the count. If both editions have a recognized prologue, the preview starts there and stops before recognized end matter such as a glossary. Libris also looks for plain chapter headings where “Chapter” and the number appear as separate paragraphs. To retry an earlier import, use **Pair and create → Pair chapters** on the two single-language shelf entries. This leaves the original imports unchanged. Chapters with attached audio keep their existing boundaries. Check for additional introductions, volume breaks, omissions and appendices. Choose shorter ranges if chapter boundaries change.
-5. For **Compare meaning**, install `python -m pip install ".[pair]"` in a source installation. The first run downloads about 122 MiB of [multilingual MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) files. The option defaults on when cached. The CPU model considers up to 128 tokens per paragraph. With this option off, pairing uses length alone.
+Libris compares sentences in the order they appear and then builds rows from the paragraphs of the primary edition. The editions may mark dialogue, break paragraphs or name chapters differently. A preface, glossary or chapter found in only one edition stays in the book as text without a counterpart. All text of both editions is kept.
 
-With chapter matching, the matcher keeps paragraph order and can group up to three paragraphs on one side with one on the other. It preserves the wording on both sides. Pairing is approximate, particularly with abridged books or reordered scenes. The reader saves a new shelf entry for the selected range. **Pair and create → Translate book** remains available separately.
+**Compare meaning** uses a multilingual model on your CPU and gives the best matches. Two long novels of about 300,000 words each take roughly five minutes. The first use downloads about 122 MiB of [multilingual MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) files, and the option is on once they are installed. In a source installation, run `python -m pip install ".[pair]"` first. With the option off, Libris uses names, numbers and sentence lengths. This takes seconds, but more rows are slightly off.
+
+To use only part of a book, select **Choose chapters…**, set where the story starts on each side and how many chapters to match.
+
+Matching is approximate. Free translations, abridged editions and reordered scenes give weaker results, so check a few places before you export. Recordings of the primary edition stay attached. Those of the secondary edition stay attached where its chapters match.
+
+### Find books online
+
+**Find books** searches Project Gutenberg and Open Library in both languages at once. Enter a title or an author. Translated titles can differ completely, so the author often works better. Leave the field empty to browse Gutenberg.
+
+- **Use as … edition** downloads a free Gutenberg EPUB and places it in **New bilingual book**.
+- **Add to my books** downloads it to the shelf.
+- **Open web page** is offered for Open Library results. Check the language and availability there. Borrowed books may only open in the provider's own reader.
+
+Only the search words are sent. The Gutenberg catalogue is searched on your computer after its first download, and your book files are not uploaded.
 
 ### Export a bilingual book
 
-1. Select the paired or translated book under **Active book**. A new pairing is selected automatically.
-2. Choose **Export book**, a file name and one of the eight formats: EPUB, HTML, TXT, DOCX, RTF, PDF, MOBI or AZW3. PDF, MOBI and AZW3 need Calibre.
+1. Select a bilingual book under **My books**.
+2. Choose **Export as file**, a file name and one of the eight formats: EPUB, HTML, TXT, DOCX, RTF, PDF, MOBI or AZW3. PDF, MOBI and AZW3 need Calibre.
 
-Each original passage sits directly above its match. Paired editions match whole paragraphs, so a row can hold several paragraphs where the editions divide the text differently. Check the pairing in the reader first, because the file repeats any wrong match. The export contains text and chapter titles without illustrations or audio. An exported HTML file opens in Libris Reader as a bilingual book. Check your rights to both texts before sharing the file.
-
-### Books with missing or unreliable headings
-
-In the chapter preview, select **Match continuous text**. Libris suggests this when either edition has one section or the section counts differ by more than a factor of three. You can turn it on even if the chapter counts agree.
-
-Libris reads the body paragraphs of both editions in order, ignoring the chapter labels. It compares overlapping stretches of text and saves numbered sections, so one large document can be matched against many small chapters. **Compare meaning** works in this mode too. Check the beginning, middle and end of the result. Added introductions, abridgements and reordered passages can throw off the matches. Existing chapter recordings stay on the original editions because the section boundaries have changed.
+Each primary passage sits directly above its match. A row can hold several paragraphs where the editions divide the text differently. Check the book in the reader first, because the file repeats any wrong match. The export contains text and chapter titles without illustrations or audio. An exported HTML file opens in Libris Reader as a bilingual book. Check your rights to both texts before sharing the file.
 
 **Stop** interrupts the local worker handling a long import, download, match, translation or narration. Completed chapters may already be on the shelf. An external model server may continue processing a request after Libris disconnects.
 
 ### Listen as you read
 
-Launch the desktop reader with [Book2Speech](https://github.com/BKris2315/book2speech) and Kokoro installed in the same Python environment as each other. Put the Book2Speech command on PATH or select it under **Pair and create → Browse** before using **Read**. For bilingual books choose the spoken language under **Listen in**. Select **Kokoro live**, choose a voice and press **Play**. Use **Focus** to hide the contents. Change speed or pause from the playback bar.
+Launch the desktop reader with [Book2Speech](https://github.com/BKris2315/book2speech) and Kokoro installed in the same Python environment as each other. Put the Book2Speech command on PATH or select it under **Audio → Book2Speech** before using **Read**. For bilingual books choose the spoken language under **Listen in**. Select **Kokoro live**, choose a voice and press **Play**. Use **Focus** to hide the contents. Change speed or pause from the playback bar.
 
 | Language | Voices | Extra packages in the Book2Speech environment |
 | --- | --- | --- |
@@ -98,21 +100,25 @@ Generated passages are stored in `.libris/speech` in your home folder and reused
 
 The Kokoro model and each voice download on first use and stay in the Hugging Face cache. Allow time for the initial download and CPU startup. The local worker stays available while the reader is open, even when paused, and expires about 15 minutes after the page closes. Returning to Library closes the embedded voice worker. Reopen the reader to start a new session.
 
-Kokoro audio with word times can also be generated in advance in the same languages. For an existing recording, select its language and chapter range under **Pair and create → Align recording**. Source installs need `python -m pip install ".[align]"`. The first run fetches a Whisper model. Matching uses the transcript and chapter text. Word highlights may skip unmatched words. Browser voices depend on the browser reporting word boundaries. Untimed audio needs alignment for word tracking.
+Kokoro audio with word times can also be generated in advance in the same languages. For an existing recording, select its book, language and chapters under **Audio**, then choose **Word timing**. Source installs need `python -m pip install ".[align]"`. The first run fetches a Whisper model. Matching uses the transcript and chapter text. Word highlights may skip unmatched words. Browser voices depend on the browser reporting word boundaries. Untimed audio needs alignment for word tracking.
 
-### Fill missing text or narration
+### Add audio to a book
 
-- **Translate book** uses the active single-language book, the destination in **Pair and create**, and the model settings from the main window. Either language can be the starting point. The result is a new bilingual shelf entry. Use **Export book** to save it as a file.
-- **Generate audiobook** reads whichever language you select in the active book. Choose Kokoro or OmniVoice. Install [Book2Speech](https://github.com/BKris2315/book2speech) and the desired engine separately. Use **Browse** for its command-line executable if it is outside PATH. Pick a Kokoro voice from the list or enter an OmniVoice style, or leave the field blank for defaults. **Kokoro · word timing** adds word highlighting. Model downloads and language support depend on your installation.
-- **Attach manifest** uses audio already generated by Book2Speech. Generation runs once per reader chapter and caches WAV files by text and voice settings. Long books require substantial time and disk space. Completed chapters are saved as generation progresses. Previous files remain on disk.
+Open **Audio**, or choose **Add audio** under **My books**. Select the book, the language to read in and the chapters.
 
-Catalogue searches send search terms to LibriVox. Gutenberg filtering runs locally after the first catalogue download. The app does not upload your book files to these catalogues. Downloads and generated narration are stored under the local shelf in `sources` and `narration`.
+- **Use a recording** searches [LibriVox](https://librivox.org/) by author or title. Recordings of the same text come first. **Download and add** shows the tracks next to the chapters. Set where the story starts on each side, since many recordings begin with an introduction. One track is needed for each chapter.
+- **From files…** adds audio that Book2Speech has already generated. Choose its manifest.
+- **Generate speech** reads the chapters with Kokoro or OmniVoice. Install [Book2Speech](https://github.com/BKris2315/book2speech) and the engine separately. Pick a voice from the list, enter an OmniVoice style or keep the default. A long book takes hours and much disk space. Finished chapters are saved as it progresses.
+
+To record a new bilingual book straight away, tick **Also record … audiobook afterwards** before you create it.
+
+Downloads and generated narration are stored under the local shelf in `sources` and `narration`.
 
 ### Configure word lookup
 
-Under **Word tools**, select a direction. **Download FreeDict** installs a dictionary for that pair if available. Reverse the direction to install the other one. **Download English thesaurus** installs the [LibreOffice English MyThes data](https://github.com/LibreOffice/dictionaries/tree/master/en). Use **Load thesaurus** for another language, selected as the first language in the direction. MyThes files use the `.dat` format.
+**Word meanings** has a list for each direction between your two languages and one for synonyms in each. **Download** installs a FreeDict dictionary if one exists for that direction. For English synonyms it installs the [LibreOffice MyThes data](https://github.com/LibreOffice/dictionaries/tree/master/en). Use **Load file…** for other lists.
 
-Both **Load dictionary** and **Load thesaurus** accept UTF-8 JSON files with word keys and string or list values, for example `{"door": ["puerta", "portal"]}`. A newly installed list replaces the selected one after confirmation. Clear either list independently. Reopen **Read** to see changes. Tapping a word shows dictionary results and any available synonyms.
+**Load file…** accepts FreeDict archives, MyThes `.dat` files and UTF-8 JSON files with word keys and string or list values, for example `{"door": ["puerta", "portal"]}`. A new list replaces the installed one. **Remove** deletes it. Reopen **Read** to see changes. Tapping a word shows dictionary results and any available synonyms.
 
 ## Try a novel without running a model
 
@@ -123,7 +129,7 @@ python -m tools.jekyll --audio
 python -m libris read
 ```
 
-This imports ten chapters of Robert Louis Stevenson's *Strange Case of Dr Jekyll and Mr Hyde*. The [English original](https://www.gutenberg.org/ebooks/43) and [Emilio Augusto Soulère's Spanish translation](https://www.gutenberg.org/ebooks/62627) have different paragraph breaks. The importer groups adjacent paragraphs by relative length within each chapter. Matches are approximate. Every paragraph stays in order.
+This imports ten chapters of Robert Louis Stevenson's *Strange Case of Dr Jekyll and Mr Hyde*. The [English original](https://www.gutenberg.org/ebooks/43) and [Emilio Augusto Soulère's Spanish translation](https://www.gutenberg.org/ebooks/62627) have different paragraph breaks. The importer matches the sentences of each chapter in order. Matches are approximate.
 
 Choose **EN · Chapter audio** for [Kristin Hughes](https://librivox.org/the-strange-case-of-dr-jekyll-and-mr-hyde-by-robert-louis-stevenson-2/) or **ES · Chapter audio** for [Mongope](https://librivox.org/el-extrano-caso-del-doctor-jekyll-y-el-senor-hyde-by-robert-louis-stevenson/). These LibriVox recordings include spoken introductions. The chapter controls select the corresponding recording. For highlighting during human narration, import a timed EPUB.
 

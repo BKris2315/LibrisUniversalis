@@ -3,6 +3,7 @@
 # directly so pip can reuse already installed compatible versions.
 .[gui,models]
 beautifulsoup4==4.15.0
+numpy==2.2.6
 pypdf==7.4.2
 python-docx==1.2.0
 pysbd==0.3.4

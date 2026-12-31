@@ -448,13 +448,9 @@ class Window(QWidget):
                 return
         if self.library is None:
             self.library = Library(self)
-            container = QScrollArea()
-            container.setWidgetResizable(True)
-            container.setWidget(self.library)
-            self.pages.addWidget(container)
+            self.pages.addWidget(self.library)
         else:
             self.library.reload()
-            self.library.setStyleSheet(self.styleSheet() + self.library.library_style)
         self.pages.setCurrentIndex(1)
         if choose:
             self.library.task(
@@ -462,8 +458,7 @@ class Window(QWidget):
                 jobs.Work(
                     prepare,
                     Path(selected),
-                    self.source.currentData(),
-                    self.target.currentData(),
+                    *self.library.codes(),
                 ),
                 self.show_reader,
             )
@@ -543,8 +538,6 @@ class Window(QWidget):
         self.modes.buttons()[int(dark)].setChecked(True)
         self.emblem.dark = dark
         self.setStyleSheet(stylesheet(dark, mode))
-        if self.library:
-            self.library.setStyleSheet(self.styleSheet() + self.library.library_style)
         if self.reader_page:
             self.web.page().runJavaScript(
                 "window.desktopTheme?.(" + json.dumps(mode) + ")"

@@ -9,9 +9,10 @@ import subprocess
 from collections.abc import Callable, Iterable, Sequence
 from multiprocessing.connection import Connection
 from multiprocessing.context import SpawnProcess
+from pathlib import Path
 from typing import Any
 
-from .typedefs import Book, CatalogEntry, Progress
+from .typedefs import Book, Progress
 
 
 class Work:
@@ -125,22 +126,42 @@ def narrate(
     return book
 
 
-def lookup(
-    entries: Sequence[CatalogEntry], title: str, author: str, lang: str
-) -> tuple[Sequence[CatalogEntry], tuple[list[dict[str, Any]], str]]:
-    """Find published editions, loading the Gutenberg catalogue if needed.
-
-    Returns:
-        The catalogue, then the results with a warning about failed sources.
-    """
+def search(
+    query: str, langs: Sequence[str], refresh: bool
+) -> tuple[list[tuple[list[dict[str, Any]], int]], str]:
+    """Search for books online, loading the Gutenberg catalogue if needed."""
     from . import catalog, published
 
     try:
-        data = entries or catalog.gutenberg()
+        entries = catalog.gutenberg(refresh)
     except (OSError, ValueError) as exc:
-        hits, warning = published.find(title, author, lang, [])
-        return [], (hits, f"Gutenberg unavailable ({exc}). " + warning)
-    return data, published.find(title, author, lang, data)
+        results, warning = published.find(query, langs, [])
+        return results, f"Project Gutenberg is unavailable ({exc}). {warning}".strip()
+    return published.find(query, langs, entries)
+
+
+def recordings(query: str) -> list[dict[str, Any]]:
+    """Search LibriVox by author and by title."""
+    from . import catalog
+
+    found = [*catalog.recordings(query, True), *catalog.recordings(query)]
+    return list({x["id"]: x for x in found}.values())
+
+
+def translate(
+    book: Book,
+    target: str,
+    primary: str,
+    model: str,
+    device: str,
+    weights: Path | None,
+    progress: Progress,
+) -> Book:
+    """Translate a book and put the primary language first."""
+    from . import catalog
+
+    catalog.translate(book, target, model, device, weights, progress)
+    return catalog.primary_first(book, primary)
 
 
 def words(fetch: Work) -> dict[str, list[str]]:

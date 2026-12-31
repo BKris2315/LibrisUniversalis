@@ -9,7 +9,7 @@ from urllib.request import urlopen
 
 from bs4 import BeautifulSoup
 
-from libris.catalog import align
+from libris.catalog import pair
 from libris.reader import LIBRARY, chapter, dictionary, publish
 
 RECORDINGS = {
@@ -76,16 +76,24 @@ def install(folder, library, audio):
         ).read_bytes()
     )
     words = {}
-    for name, pair in [("eng-spa", "en-es"), ("spa-eng", "es-en")]:
+    for name, direction in [("eng-spa", "en-es"), ("spa-eng", "es-en")]:
         d = next(x for x in db if x.get("name") == name)
         release = next(x for x in d["releases"] if x["platform"] == "src")
-        words[pair] = dictionary(
+        words[direction] = dictionary(
             fetch(folder / (name + ".tar.xz"), release["URL"], release["checksum"])
         )
     chapters = []
     for i, ((title, a), (translated, b)) in enumerate(texts(folder), 1):
         c = chapter(title + " / " + translated)
-        c["rows"] = align(a, b)
+        editions = [
+            {
+                "title": "",
+                "langs": [lang],
+                "chapters": [{**chapter(""), "rows": [[p, "", True] for p in side]}],
+            }
+            for lang, side in (("en", a), ("es", b))
+        ]
+        c["rows"] = pair(*editions)["chapters"][0]["rows"]
         print(i, len(a), len(b), len(c["rows"]))
         for lang, recording in RECORDINGS.items():
             track = folder / "audio" / f"{lang}-{i}.mp3"
@@ -103,7 +111,7 @@ def install(folder, library, audio):
         "gutenberg": "43",
         "langs": ["en", "es"],
         "chapters": chapters,
-        "note": "Spanish by Emilio Augusto Soulère · Approximate paragraph matches · Tap a word for FreeDict.",
+        "note": "Spanish by Emilio Augusto Soulère · Approximate matches · Tap a word for FreeDict.",
     }
     return publish(library, book, words)
 

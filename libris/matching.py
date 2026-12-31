@@ -1,4 +1,4 @@
-"""Optional local multilingual paragraph comparison."""
+"""Optional local multilingual sentence comparison."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ class Encoder:
         """Return one unit vector per text."""
         import numpy as np
 
-        # Batch similar lengths to avoid padding dialogue to the longest paragraphs.
+        # Batch similar lengths to avoid padding short sentences to the longest ones.
         order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
         texts = [texts[i] for i in order]
         result = []
@@ -74,27 +74,6 @@ class Encoder:
                 / mask.sum(1, keepdims=True)
             )
         return unit(np.vstack(result).astype(np.float32))[np.argsort(order)]
-
-    def similarities(
-        self, left: list[str], right: list[str]
-    ) -> dict[tuple[int, int], np.ndarray]:
-        """Compare groups of neighbouring paragraphs from both editions.
-
-        Returns:
-            A similarity matrix for each group size in ``catalog.GROUPS``.
-        """
-        import numpy as np
-
-        a, b = np.split(self.embed(left + right), [len(left)])
-
-        def groups(x: np.ndarray, n: int) -> np.ndarray:
-            return unit(sum(x[i : len(x) - n + i + 1] for i in range(n)))
-
-        return {
-            (m, n): groups(a, m) @ groups(b, n).T
-            for m, n in catalog.GROUPS
-            if len(a) >= m and len(b) >= n
-        }
 
 
 def unit(x: np.ndarray) -> np.ndarray:

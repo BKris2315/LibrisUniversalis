@@ -91,7 +91,10 @@ def markup(
         elif line_breaks:
             # Keep each source paragraph intact in RTF, with manual breaks between rows.
             rows = "<br>".join(
-                f"<em>{inline(a)}</em><br>{inline(b)}" for a, b in block.pairs
+                part
+                for a, b in block.pairs
+                for part in (a and f"<em>{inline(a)}</em>", inline(b))
+                if part
             )
             yield f"<p>{rows}</p>"
         else:
@@ -151,7 +154,7 @@ def word(
         elif bilingual:
             for index, (source_text, translation) in enumerate(block.pairs):
                 # Real paragraphs avoid stretched lines at breaks in justified text.
-                for part in source_text.split("\n\n"):
+                for part in source_text.split("\n\n") if source_text else ():
                     original = add()
                     run_text = original.add_run(part)
                     run_text.italic = True
@@ -159,7 +162,7 @@ def word(
                     original.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
                     original.paragraph_format.keep_with_next = True
                     original.paragraph_format.space_after = Pt(0)
-                parts = translation.split("\n\n")
+                parts = translation.split("\n\n") if translation else []
                 for n, part in enumerate(parts, 1):
                     translated = add(part)
                     translated.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY

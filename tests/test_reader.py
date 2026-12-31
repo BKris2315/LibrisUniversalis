@@ -6,7 +6,6 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from libris.reader import prepare, seconds
-from tools.jekyll import align
 
 
 class ReaderTests(unittest.TestCase):
@@ -86,11 +85,28 @@ class ReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             seconds("NaN")
 
-    def test_paragraph_alignment(self):
-        a, b = ["one", "two three"], ["uno", "dos", "tres"]
-        rows = align(a, b)
+    def test_demo_book_keeps_all_text(self):
+        from tools import jekyll
+
+        def fetch(path, url, checksum=None):
+            releases = [{"platform": "src", "URL": "", "checksum": ""}]
+            names = ("eng-spa", "spa-eng")
+            path.write_text(
+                json.dumps([{"name": n, "releases": releases} for n in names])
+            )
+            return path
+
+        a, b = ["One came.", "Two went. Three stayed."], ["Uno.", "Dos.", "Tres."]
+        with (
+            patch.object(jekyll, "fetch", fetch),
+            patch.object(jekyll, "dictionary", return_value={}),
+            patch.object(jekyll, "texts", return_value=[(("One", a), ("Uno", b))]),
+        ):
+            jekyll.install(self.root, self.root, False)
+        rows = self.book()["chapters"][0]["rows"]
         for i, original in enumerate([a, b]):
-            self.assertEqual("\n\n".join(r[i] for r in rows), "\n\n".join(original))
+            text = " ".join(r[i] for r in rows if r[i])
+            self.assertEqual(text.split(), " ".join(original).split())
 
     def test_native_epub_spine_and_deferred_sentences(self):
         from libris import catalog, reader
