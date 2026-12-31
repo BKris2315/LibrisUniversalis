@@ -105,28 +105,27 @@ def pdf_blocks(pages):
         yield " ".join(pending), 0
 
 
-def pdf_pages(path, pdf):
-    # Some Chromium-generated PDFs have text only in nested form objects.
-    sample = pdf.pages[: min(4, len(pdf.pages))]
-    if any(
-        not p.extract_text(
-            extraction_mode="layout", layout_mode_strip_rotated=False
-        ).strip()
-        and p.extract_text().strip()
-        for p in sample
-    ):
-        if tool := shutil.which("pdftotext"):
+def pdf_pages(path):
+    # Poppler extracts the entire document in one native pass.
+    if tool := shutil.which("pdftotext"):
+        try:
             data = subprocess.run(
-                [tool, "-layout", "-enc", "UTF-8", str(path), "-"], capture_output=True
+                [tool, "-layout", "-enc", "UTF-8", str(path.resolve()), "-"],
+                capture_output=True,
             )
             if data.returncode == 0 and data.stdout.strip():
                 yield from data.stdout.decode("utf-8").split("\f")
                 return
-    for page in pdf.pages:
-        text = page.extract_text(
-            extraction_mode="layout", layout_mode_strip_rotated=False
-        )
-        yield text if text.strip() else page.extract_text()
+        except (OSError, UnicodeDecodeError):
+            pass
+    from pypdf import PdfReader
+
+    with path.open("rb") as stream:
+        for page in PdfReader(stream).pages:
+            text = page.extract_text(
+                extraction_mode="layout", layout_mode_strip_rotated=False
+            )
+            yield text if text.strip() else page.extract_text()
 
 
 def _blocks(path):
@@ -141,10 +140,7 @@ def _blocks(path):
             yield part, 0
         return
     if fmt == "pdf":
-        from pypdf import PdfReader
-
-        with path.open("rb") as stream:
-            yield from pdf_blocks(pdf_pages(path, PdfReader(stream)))
+        yield from pdf_blocks(pdf_pages(path))
         return
     with TemporaryDirectory() as folder:
         if fmt in ("azw3", "mobi"):
@@ -227,9 +223,13 @@ def _sentences(text, splitter):
         yield sentence
 
 
-def read_book(path, source):
+def sentence_splitter(source):
     lang = source if source in pysbd.languages.LANGUAGE_CODES else "en"
-    splitter = pysbd.Segmenter(language=lang, clean=False)
+    return pysbd.Segmenter(language=lang, clean=False)
+
+
+def read_book(path, source):
+    splitter = sentence_splitter(source)
     for text, heading in _blocks(path):
         line = " ".join(text.split())
         if line:

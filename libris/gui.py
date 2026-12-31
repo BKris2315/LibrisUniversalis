@@ -343,7 +343,7 @@ class Window(QWidget):
                 self.show_reader,
             )
 
-    def show_reader(self, index, program=""):
+    def show_reader(self, index, program="", key=None):
         from .live import reader_url
 
         if QWebEngineView is None:
@@ -372,6 +372,7 @@ class Window(QWidget):
             QUrl(
                 reader_url(
                     index,
+                    fragment="book=" + key if key else "",
                     program=program or self.settings.value("speechPath", ""),
                     on_start=self.speech_workers.append,
                 )

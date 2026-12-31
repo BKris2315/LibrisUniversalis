@@ -91,3 +91,74 @@ class ReaderTests(unittest.TestCase):
         rows = align(a, b)
         for i, original in enumerate([a, b]):
             self.assertEqual("\n\n".join(r[i] for r in rows), "\n\n".join(original))
+
+    def test_native_epub_spine_and_deferred_sentences(self):
+        from libris import reader, catalog
+
+        path = self.root / "simple.epub"
+        with ZipFile(path, "w") as z:
+            z.writestr(
+                "META-INF/container.xml",
+                '<container><rootfile full-path="Book/content.opf"/></container>',
+            )
+            z.writestr(
+                "Book/content.opf",
+                """<package><manifest>
+                <item id="b" href="b.xhtml"/><item id="a" href="a.xhtml"/>
+                </manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>""",
+            )
+            z.writestr(
+                "Book/a.xhtml",
+                '<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>One</h1><p>Hello <em>world</em>.<br/>Good morning.</p></body></html>',
+            )
+            z.writestr(
+                "Book/b.xhtml",
+                "<html><body><blockquote>Another <span>line</span>.</blockquote></body></html>",
+            )
+        with (
+            patch("libris.books._blocks", side_effect=AssertionError),
+            patch("libris.books.sentence_splitter", side_effect=AssertionError),
+        ):
+            b = reader.load_book(path, "en", "es", self.root)
+        c = b["chapters"][0]
+        self.assertEqual(c["title"], "One")
+        self.assertEqual(
+            [r[0] for r in c["rows"]], ["Hello world. Good morning.", "Another line."]
+        )
+        c["timings"] = {"en": [[1, 0, 2, 2]]}
+        with patch("libris.models.transformer", return_value=lambda line: "Hola"):
+            catalog.translate(b, "es", "opus", "cpu", None, lambda text: None)
+        self.assertEqual([r[2] for r in c["rows"]], [True, False, True])
+        self.assertEqual(c["timings"]["en"], [[1, 1, 0, 2]])
+
+    def test_pdf_native_and_fallback(self):
+        from libris import books
+
+        path = self.root / "test.pdf"
+        path.touch()
+        with (
+            patch("libris.books.shutil.which", return_value="/bin/pdftotext"),
+            patch("libris.books.subprocess.run") as run,
+            patch("pypdf.PdfReader") as fallback,
+        ):
+            run.return_value.returncode = 0
+            run.return_value.stdout = b"First.\fLast."
+            self.assertEqual(list(books.pdf_pages(path)), ["First.", "Last."])
+            fallback.assert_not_called()
+            run.return_value.stdout = b" "
+            fallback.return_value.pages = []
+            self.assertEqual(list(books.pdf_pages(path)), [])
+            fallback.assert_called_once()
+
+    def test_index_reuse_and_refresh(self):
+        from libris import reader
+
+        text = self.root / "sample.txt"
+        text.write_text("A page.")
+        index = prepare(text, library=self.root)
+        with patch("libris.reader._write_index", side_effect=AssertionError):
+            self.assertEqual(reader.shelf_index(self.root), index)
+        index.unlink()
+        self.assertIn(
+            "A page.", reader.shelf_index(self.root).read_text(encoding="utf-8")
+        )

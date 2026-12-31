@@ -13,7 +13,8 @@ from zipfile import ZipFile
 
 from bs4 import BeautifulSoup
 
-from .books import metadata, read_book
+from . import books
+from .books import metadata
 
 LIBRARY = Path.home() / ".libris" / "reader"
 ASSETS = Path(__file__).with_name("reader_assets")
@@ -211,6 +212,85 @@ def recover_chapters(chapters):
     return result
 
 
+def epub_blocks(path):
+    """Read straightforward XHTML in spine order, falling back for complex markup."""
+    blocks = []
+    with ZipFile(path) as archive:
+        package_path = (
+            ET.fromstring(archive.read("META-INF/container.xml"))
+            .find(".//{*}rootfile")
+            .get("full-path")
+        )
+        package = ET.fromstring(archive.read(package_path))
+        items = {x.get("id"): x for x in package.findall(".//{*}item")}
+        for ref in package.findall(".//{*}itemref"):
+            if ref.get("linear") == "no":
+                continue
+            item = items[ref.get("idref")]
+            doc = ET.fromstring(
+                archive.read(relative(package_path, item.attrib["href"]))
+            )
+            body = doc.find(".//{*}body")
+            if body is None:
+                return []
+            # Flush at block boundaries but keep adjacent inline text together.
+            parts = []
+
+            def flush(level):
+                text = "".join(parts).strip()
+                if text:
+                    blocks.append((text, level))
+                parts.clear()
+
+            def visit(node, level=0):
+                name = node.tag.split("}")[-1].lower()
+                if name in ("script", "style", "svg", "img"):
+                    return
+                if name == "br":
+                    parts.append(" ")
+                    return
+                block = name in books.HEADINGS or name in (
+                    "body",
+                    "p",
+                    "pre",
+                    "div",
+                    "section",
+                    "article",
+                    "aside",
+                    "li",
+                    "blockquote",
+                    "dt",
+                    "dd",
+                    "figcaption",
+                    "td",
+                    "th",
+                )
+                if block:
+                    flush(level)
+                    level = books.HEADINGS.get(name, 0)
+                parts.append(node.text or "")
+                for child in node:
+                    visit(child, level)
+                    parts.append(child.tail or "")
+                if block:
+                    flush(level)
+
+            visit(body)
+    return blocks
+
+
+def reading_blocks(path):
+    if path.suffix.lower() == ".epub":
+        try:
+            blocks = epub_blocks(path)
+        except (ET.ParseError, KeyError, ValueError, RecursionError):
+            blocks = []
+        if blocks:
+            yield from blocks
+            return
+    yield from books._blocks(path)
+
+
 def load_book(path, source, target, library):
     if path.suffix.lower() in (".html", ".htm"):
         return bilingual(path)
@@ -220,17 +300,22 @@ def load_book(path, source, target, library):
             book["lookup"] = target
             return book
     chapters = []
-    for p in read_book(path, source):
-        if p.heading:
-            chapters.append(chapter(p.sentences[0]))
+    # Reading and alignment use paragraphs. Only translation needs sentence pairs.
+    for text, heading in reading_blocks(path):
+        line = " ".join(text.split())
+        if not line:
+            continue
+        if heading:
+            chapters.append(chapter(line))
             continue
         if not chapters:
             chapters.append(chapter(path.stem))
-        chapters[-1]["rows"].extend([s, "", i == 0] for i, s in enumerate(p.sentences))
+        chapters[-1]["rows"].append([line, "", True])
     info = metadata(path)
     return {
         "title": info.title,
         "author": info.author,
+        "paragraphRows": True,
         "langs": [source],
         "chapters": recover_chapters([c for c in chapters if c["rows"]]),
         "lookup": target,
@@ -317,13 +402,38 @@ def publish(library, book=None, dictionaries=None):
     payload = json.dumps(shelf, ensure_ascii=False, separators=(",", ":"))
     data.with_suffix(".tmp").write_text(payload, encoding="utf-8")
     data.with_suffix(".tmp").replace(data)
+    return _write_index(library, payload)
+
+
+ASSET_NAMES = ("reader.css", "reader.js", "live.js", "files.js")
+
+
+def shelf_index(library):
+    """Reuse the generated reader if neither the shelf nor the UI has changed."""
+    index = library / "index.html"
+    data = library / "library.json"
+    if not data.exists():
+        return publish(library)
+    if index.is_file() and index.stat().st_size:
+        updated = index.stat().st_mtime_ns
+        if data.stat().st_mtime_ns <= updated and all(
+            (ASSETS / asset).stat().st_mtime_ns <= updated
+            for asset in ("index.html", *ASSET_NAMES)
+        ):
+            return index.resolve()
+    return _write_index(library, data.read_text(encoding="utf-8"))
+
+
+def _write_index(library, payload):
     html = (ASSETS / "index.html").read_text(encoding="utf-8")
-    for asset in ["reader.css", "reader.js", "live.js", "files.js"]:
+    for asset in ASSET_NAMES:
         html = html.replace("@" + asset, (ASSETS / asset).read_text(encoding="utf-8"))
     index = library / "index.html"
-    index.write_text(
+    temp = index.with_suffix(".html.tmp")
+    temp.write_text(
         html.replace("@library", payload.replace("<", r"\u003c")), encoding="utf-8"
     )
+    temp.replace(index)
     return index.resolve()
 
 
@@ -353,5 +463,7 @@ def prepare(
         if not book:
             raise ValueError("Choose a book for the narration")
         attach(book, manifest, narration or book["langs"][0])
+    if not book and not freedict:
+        return shelf_index(library)
     words = {source + "-" + target: dictionary(freedict)} if freedict else {}
     return publish(library, book, words)

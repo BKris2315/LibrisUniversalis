@@ -72,6 +72,7 @@ $("#saved").onclick = () => {
   dialog.showModal();
 };
 function mark(i, follow=false) {
+  ensureRow(i);
   $(".active")?.classList.remove("active");
   row = page.children[i];
   row.classList.add("active");
@@ -87,7 +88,11 @@ function clearWord() {
   currentWord=-1;
 }
 function highlight(i,side,n) {
-  const target=page.children[i]?.querySelector('p[data-side="'+side+'"]')?.querySelectorAll(".word")[n];
+  ensureRow(i);
+  const paragraph=page.children[i]?.querySelector('p[data-side="'+side+'"]');
+  if (!paragraph) return;
+  makeWords(paragraph);
+  const target=paragraph.children[n];
   if (!target || target===highlighted) return;
   highlighted?.classList.remove("spoken");
   highlighted=target;
@@ -227,11 +232,38 @@ $("#voice").onchange = media;
 synth?.addEventListener("voiceschanged", () => {
   if ($("#voice")?.value.startsWith("tts:") && !speaking) media();
 });
-function render() {
-  clearWord();
-  page.replaceChildren();
-  $("main").classList.toggle("columns", $("#mode").value==="columns");
-  chapter.rows.forEach((texts,i) => {
+// Keep offscreen paragraphs as text. Long PDF chapters can contain thousands
+// of words, but only visible paragraphs need separate targets for lookup.
+const nearby = typeof IntersectionObserver==="undefined" ? null :
+  new IntersectionObserver(entries=>{
+    for (const entry of entries) if(entry.isIntersecting) makeWords(entry.target);
+  },{rootMargin:"800px 0px"});
+function makeWords(p) {
+  if (p.childElementCount) return;
+  nearby?.unobserve(p);
+  const fragment=document.createDocumentFragment();
+  for (const token of p.textContent.split(/([\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*)/u)) {
+    if (!/[\p{L}\p{M}\p{N}]/u.test(token)) { fragment.append(token); continue; }
+    const span=document.createElement("span");
+    span.className="word";
+    span.textContent=token;
+    fragment.append(span);
+  }
+  p.replaceChildren(fragment);
+}
+// Render long, unchaptered books a screenful at a time. Seeking can jump
+// ahead of scrolling, so mark() and highlight() also request the target row.
+const more = nearby && new IntersectionObserver(entries=>{
+  if (entries.some(e=>e.isIntersecting && e.target===page.lastElementChild))
+    ensureRow(page.childElementCount);
+},{rootMargin:"1600px 0px"});
+function ensureRow(index) {
+  if (index<page.childElementCount) return;
+  more?.disconnect();
+  const end=more ? Math.min(chapter.rows.length,index+128) : chapter.rows.length;
+  const fragment=document.createDocumentFragment();
+  for(let i=page.childElementCount;i<end;i++) {
+    const texts=chapter.rows[i];
     const group = document.createElement("section");
     if (texts[2]) group.className = "new";
     book.langs.forEach((lang,side) => {
@@ -240,19 +272,16 @@ function render() {
       p.dir = "auto";
       p.lang = lang;
       p.dataset.side=side;
-      for (const token of texts[side].split(/([\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*)/u)) {
-        if (!/[\p{L}\p{N}]/u.test(token)) { p.append(token); continue; }
-        const span = document.createElement("span");
-        span.className = "word";
-        span.textContent = token;
-        span.onclick = event => {
-          event.stopPropagation();
-          stop();
-          mark(i);
-          lookup(token,side);
-        };
-        p.append(span);
-      }
+      p.textContent=texts[side];
+      p.onclick=event=>{
+        if (!event.target.classList.contains("word")) return;
+        event.stopPropagation();
+        stop();
+        mark(i);
+        lookup(event.target.textContent,side);
+      };
+      if (nearby) nearby.observe(p);
+      else makeWords(p);
       group.append(p);
     });
     group.onclick = () => {
@@ -264,8 +293,17 @@ function render() {
         if(cue) audio.currentTime=cue[0];
       } else seek(play);
     };
-    page.append(group);
-  });
+    fragment.append(group);
+  }
+  page.append(fragment);
+  if (end<chapter.rows.length) more.observe(page.lastElementChild);
+}
+function render() {
+  nearby?.disconnect();
+  more?.disconnect();
+  clearWord();
+  page.replaceChildren();
+  $("main").classList.toggle("columns", $("#mode").value==="columns");
   mark(position.row,position.row>0);
 }
 function openChapter(i, restore=false) {

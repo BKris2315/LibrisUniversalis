@@ -88,6 +88,7 @@ libris translate examples/story.txt --source en --target es --output editions --
 
 - Inputs include UTF-8 TXT, DOC, DOCX (also accepted as .docs), RTF, EPUB, DRM-free AZW3/MOBI and text PDFs. Export cloud documents to DOCX first.
 - Chapter heading levels come from structured formats such as EPUB and DOCX. The app reflows prose and omits images, original page layout and complex table formatting. For best results, use a source with explicit paragraph and heading styles.
+- For faster PDF imports, install Poppler and put its `pdftotext` executable on PATH. On Debian or Ubuntu it is included in `poppler-utils`. Restart Libris after changing PATH. Libris falls back to pypdf if the command is missing, fails or returns no text.
 - Scanned pages require separate OCR. PDF extraction depends on the text layer and may merge paragraphs or split them at page breaks. Kindle imports may include extra title or navigation text.
 - Sentence splitting uses pySBD with English punctuation rules as a fallback. Very long units are subdivided for inference and rejoined. Each sentence is translated independently, so names, pronouns and literary style may need review.
 

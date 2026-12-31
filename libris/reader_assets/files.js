@@ -318,7 +318,11 @@ async function startReader() {
     $("#add").disabled=false;
   } catch(err) {$("#notice").textContent="Local storage unavailable · "+err.message;}
   refreshMenu();
-  if (location.hash==="#read" && shelf.books[state.last]) {
+  const selected=new URLSearchParams(location.hash.slice(1)).get("book");
+  if (selected && original.has(selected)) {
+    $("#books").value=selected;
+    openBook();
+  } else if (location.hash==="#read" && shelf.books[state.last]) {
     $("#books").value=state.last;
     openBook();
   } else if (shelf.current && location.hash!=="#library") {

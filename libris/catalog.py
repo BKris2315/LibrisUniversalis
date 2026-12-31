@@ -15,7 +15,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from . import models, reader
+from . import books, models, reader
 from .core import Job
 
 PG = "https://www.gutenberg.org"
@@ -419,7 +419,21 @@ def translate(book, target, model, device, weights, progress):
         raise ValueError("Set weights and device in the local server.")
     job = Job(Path("."), source, target, model, device, weights=weights)
     fn = (models.server if models.external(model) else models.transformer)(job)
+    splitter = (
+        books.sentence_splitter(source) if book.pop("paragraphRows", False) else None
+    )
     for i, c in enumerate(book["chapters"], 1):
+        if splitter:
+            rows = []
+            for line, _, start in c["rows"]:
+                sentences = list(books._sentences(line, splitter)) or [line]
+                rows.extend(
+                    [sentence, "", start and j == 0]
+                    for j, sentence in enumerate(sentences)
+                )
+            if source in c.get("timings", {}):
+                c["timings"][source] = remap_times(c, rows, 0, source)
+            c["rows"] = rows
         for j, row in enumerate(c["rows"], 1):
             progress(
                 f"Translating chapter {i}/{len(book['chapters'])} · {j}/{len(c['rows'])}"

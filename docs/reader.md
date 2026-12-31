@@ -4,6 +4,12 @@
 
 Use **Stacked** for pairs, **Side by side** for longer paragraphs on wide screens, or show one language. Tap a word to look it up, then choose **Save word**. **Words** opens your list. A selection marks the last reading row. Browser storage remembers that row, chapter, chapter audio position, saved vocabulary, theme and font size when available. Moving the page, changing browsers or clearing site data may reset them.
 
+## Opening large books
+
+For ordinary EPUBs, the reader loads XHTML in spine order, with Pandoc as a fallback. Text PDFs use Poppler’s `pdftotext` when available. Reading and pairing use paragraphs. Sentence splitting runs when you request translation. Narrated EPUBs keep their timed fragments.
+
+**Library → Read** reuses the saved reader page while the shelf and reader files are unchanged. Long chapters load more rows as you scroll. Browser Find only searches the rows already loaded. Use the chapter menu to jump between sections.
+
 ## Find editions and recordings
 
 Open **LIBRARY** in the desktop app. Set **Source** and **Target**. The language selectors control discovery, and **Active book** selects the edition that will receive audio or supply text. **Read** opens it in the same window.

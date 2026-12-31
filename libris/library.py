@@ -485,7 +485,11 @@ class Library(QWidget):
 
     def reload(self):
         file = reader.LIBRARY / "library.json"
+        stamp = file.stat().st_mtime_ns if file.exists() else None
+        if hasattr(self, "shelf_stamp") and self.shelf_stamp == stamp:
+            return
         data = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+        self.shelf_stamp = stamp
         self.books = data.get("books", {})
         self.installed = {key for key, v in data.get("words", {}).items() if v}
         self.resources.setPlainText(
@@ -578,14 +582,14 @@ class Library(QWidget):
 
     def read(self):
         if self.need():
-            book = self.book()
+            key = self.shelf.currentData()
 
             def launch(index):
-                self.host.show_reader(index, self.program.text().strip())
+                self.host.show_reader(index, self.program.text().strip(), key)
 
             self.task(
                 "Opening reader…",
-                lambda p: reader.publish(reader.LIBRARY, book),
+                lambda p: reader.shelf_index(reader.LIBRARY),
                 launch,
             )
 
