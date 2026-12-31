@@ -11,7 +11,7 @@ Try the [sample input](examples/story.txt) or download and open the [Spanish](ex
 
 ## Read and listen
 
-Select **READ FILE** to open a book or a Libris bilingual HTML edition in your browser. **LIBRARY** reopens the local shelf. Try stacked or side-by-side text, save words and play a recording. The [reader guide](docs/reader.md) covers FreeDict, Book2Speech and synchronized EPUBs from Storyteller.
+Select **READ FILE** to open a book or a Libris bilingual HTML edition in your browser. Open **LIBRARY** to browse Project Gutenberg in two languages, check LibriVox recordings or find editions for a local file. Pair existing translations, translate missing text or generate narration with Book2Speech. **Word tools** manages dictionaries and thesauri. See the [library walkthrough](docs/reader.md#find-editions-and-recordings) and [desktop preview](docs/images/library.png).
 
 From a source checkout with Libris installed, try a complete English and Spanish novel with both human narrations. This downloads the texts, dictionaries and about 170 MiB of audio.
 

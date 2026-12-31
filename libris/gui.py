@@ -292,15 +292,18 @@ class Window(QWidget):
     def open_reader(self, choose=False):
         from .reader import prepare
 
-        path = None
-        if choose:
-            filters = "Books (*.html " + " ".join("*." + fmt for fmt in INPUTS) + ")"
-            selected = QFileDialog.getOpenFileName(
-                self, "Read a book", self.folder.text(), filters
-            )[0]
-            if not selected:
-                return
-            path = Path(selected)
+        if not choose:
+            from .library import Library
+
+            Library(self).exec()
+            return
+        filters = "Books (*.html " + " ".join("*." + fmt for fmt in INPUTS) + ")"
+        selected = QFileDialog.getOpenFileName(
+            self, "Read a book", self.folder.text(), filters
+        )[0]
+        if not selected:
+            return
+        path = Path(selected)
         try:
             index = prepare(path, self.source.currentData(), self.target.currentData())
             if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(index))):

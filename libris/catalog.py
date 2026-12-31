@@ -1,0 +1,440 @@
+"""Public catalogues, chapter pairing and optional local narration."""
+
+import csv
+import hashlib
+import json
+import math
+import re
+import shutil
+import subprocess
+import tempfile
+import unicodedata
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+from . import models, reader
+from .core import Job
+
+PG = "https://www.gutenberg.org"
+LV = "https://librivox.org"
+CACHE = reader.LIBRARY / "sources"
+
+
+def request(url):
+    return urlopen(
+        Request(url, headers={"User-Agent": "LibrisUniversalis/0.2 (desktop reader)"}),
+        timeout=45,
+    )
+
+
+def download(url, path, refresh=False, checksum=None):
+    if not path.exists() or refresh:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with (
+            request(url) as stream,
+            tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out,
+        ):
+            temp = Path(out.name)
+            try:
+                shutil.copyfileobj(stream, out)
+                size = stream.headers.get("Content-Length")
+                if not out.tell() or (size and out.tell() != int(size)):
+                    raise ValueError("Incomplete download. Please retry.")
+                out.close()
+                if (
+                    checksum
+                    and hashlib.sha512(temp.read_bytes()).hexdigest() != checksum
+                ):
+                    raise ValueError("FreeDict checksum mismatch")
+                temp.replace(path)
+            finally:
+                out.close()
+                temp.unlink(missing_ok=True)
+    return path
+
+
+def fold(text):
+    return "".join(
+        c
+        for c in unicodedata.normalize("NFKD", text.casefold())
+        if not unicodedata.combining(c)
+    )
+
+
+def tokens(text):
+    return {
+        w
+        for w in re.findall(r"[^\W_]+", fold(text))
+        if len(w) > 2
+        and w
+        not in {
+            "the",
+            "and",
+            "for",
+            "from",
+            "del",
+            "los",
+            "las",
+            "les",
+            "des",
+            "der",
+            "die",
+            "das",
+            "und",
+            "with",
+            "volume",
+            "book",
+            "edition",
+            "version",
+        }
+    }
+
+
+def score(title, candidate):
+    a, b = tokens(title), tokens(candidate)
+    return len(a & b) / max(1, len(a | b))
+
+
+def related(catalogue, lang, entry):
+    surname = entry[2].split(",")[0].strip()
+    candidates = matches(catalogue, lang, "", surname)
+    subjects = set(entry[5].split("; ")) - {""}
+
+    def rank(x):
+        shared = subjects.intersection(x[5].split("; "))
+        return (
+            x[0] == entry[0],
+            score(entry[1], x[1]) + len(shared) / max(1, len(subjects)),
+        )
+
+    return sorted(candidates, key=rank, reverse=True)
+
+
+def recording_score(item, title, number):
+    if number and re.search(
+        r"/(?:ebooks|etext|epub)/" + re.escape(number) + r"(?:/|$|[?#])",
+        item.get("url_text_source") or "",
+    ):
+        return 2
+    return score(title, item["title"])
+
+
+def gutenberg(refresh=False):
+    path = download(PG + "/cache/epub/feeds/pg_catalog.csv", CACHE / "pg.csv", refresh)
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        return [
+            (
+                x["Text#"],
+                x["Title"],
+                x["Authors"],
+                x["Language"],
+                fold(x["Title"] + " " + x["Authors"]),
+                x["Subjects"],
+            )
+            for x in csv.DictReader(f)
+            if x["Type"] == "Text" and x["Text#"].isdigit()
+        ]
+
+
+def matches(catalogue, lang, query, author=""):
+    words = re.findall(r"[^\W_]+", fold(query))
+    surname = fold(author)
+    return [
+        x
+        for x in catalogue
+        if lang in x[3].split("; ")
+        and (not surname or surname in fold(x[2]))
+        and (x[0] == query if query.isdecimal() else all(w in x[4] for w in words))
+    ]
+
+
+def edition(entry, lang, target):
+    number, title, authors, *_ = entry
+    path = download(f"{PG}/ebooks/{number}.epub3.images", CACHE / f"{number}.epub")
+    book = reader.load_book(path, lang, target, reader.LIBRARY)
+    book.update(title=title, author=authors, gutenberg=number)
+    return book
+
+
+def recordings(query, author=False):
+    params = {"author" if author else "title": query, "format": "json", "limit": 500}
+    try:
+        with request(LV + "/api/feed/audiobooks?" + urlencode(params)) as f:
+            data = json.load(f)
+    except HTTPError as exc:
+        if exc.code == 404 and b"Audiobooks could not be found" in exc.read():
+            return []
+        raise
+    return data["books"]
+
+
+def tracks(number):
+    with request(f"{LV}/rss/{int(number)}") as f:
+        root = ET.parse(f)
+    result = []
+    for item in root.findall(".//item"):
+        link = item.find("enclosure").attrib["url"]
+        url = urlsplit(link)
+        if url.hostname not in (
+            "www.archive.org",
+            "archive.org",
+        ) or not url.path.lower().endswith(".mp3"):
+            raise ValueError("Expected a LibriVox MP3 hosted on Internet Archive.")
+        result.append((item.findtext("title"), "https://archive.org" + url.path))
+    if not result:
+        raise ValueError("No audio tracks in this feed.")
+    return result
+
+
+def attach_recording(book, lang, mapping, progress):
+    if lang not in book["langs"]:
+        raise ValueError("Select an edition in this language first.")
+    for i, (chapter_index, (_, url)) in enumerate(mapping, 1):
+        progress(f"Downloading recording {i} of {len(mapping)}")
+        path = download(
+            url, CACHE / "audio" / (hashlib.sha256(url.encode()).hexdigest() + ".mp3")
+        )
+        book["chapters"][chapter_index]["audio"][lang] = path.resolve().as_uri()
+    return book
+
+
+def paragraphs(c):
+    result = []
+    for text, _, start, *_ in c["rows"]:
+        if start or not result:
+            result.append(text)
+        else:
+            result[-1] += " " + text
+    return result
+
+
+def pair(a, b, mapping):
+    if len(a["langs"]) != 1 or len(b["langs"]) != 1 or a["langs"] == b["langs"]:
+        raise ValueError("Choose two single-language editions in different languages.")
+    chapters = []
+    for i, right in mapping:
+        left = a["chapters"][i]
+        x, y = paragraphs(left), paragraphs(right)
+        if len(x) * len(y) > 200000 or max(len(x), len(y)) > 3 * min(len(x), len(y)):
+            raise ValueError(
+                "Chapter too large or uneven to pair reliably. Choose closer chapter boundaries."
+            )
+        chapters.append(
+            {
+                "title": left["title"] + " / " + right["title"],
+                "rows": align(x, y),
+                "audio": {**left["audio"], **right["audio"]},
+            }
+        )
+    return {
+        "title": a["title"],
+        "author": a.get("author", ""),
+        "langs": a["langs"] + b["langs"],
+        "chapters": chapters,
+        "note": "Approximate paragraph matches · " + b["title"],
+    }
+
+
+def translate(book, target, model, device, weights, progress):
+    source = book["langs"][0].split("-")[0]
+    if len(book["langs"]) != 1 or source == target:
+        raise ValueError(
+            "Select a single-language edition and a different translation language."
+        )
+    if models.external(model) and (weights or device != "auto"):
+        raise ValueError("Set weights and device in the local server.")
+    job = Job(Path("."), source, target, model, device, weights=weights)
+    fn = (models.server if models.external(model) else models.transformer)(job)
+    for i, c in enumerate(book["chapters"], 1):
+        for j, row in enumerate(c["rows"], 1):
+            progress(
+                f"Translating chapter {i}/{len(book['chapters'])} · {j}/{len(c['rows'])}"
+            )
+            row[1] = models.translate_full(row[0], fn)
+    book.update(langs=[source, target], note=f"Translated with {model}")
+    return book
+
+
+def generate(book, lang, program, engine, voice, progress):
+    if lang not in book["langs"]:
+        raise ValueError("Add the text in this language first.")
+    if not program and not shutil.which("book2speech"):
+        raise ValueError(
+            "Book2Speech CLI not found. Use Browse to choose the book2speech executable."
+        )
+    side = book["langs"].index(lang)
+    if engine == "kokoro" and lang not in (
+        "en",
+        "es",
+        "fr",
+        "hi",
+        "it",
+        "ja",
+        "pt",
+        "zh",
+    ):
+        raise ValueError("Choose OmniVoice for this language.")
+    folder = reader.LIBRARY / "narration"
+    folder.mkdir(parents=True, exist_ok=True)
+    for i, c in enumerate(book["chapters"], 1):
+        progress(
+            f"Generating {lang.upper()} audio · chapter {i}/{len(book['chapters'])}"
+        )
+        text = "\n\n".join(r[side] for r in c["rows"])
+        key = hashlib.sha256(
+            json.dumps([text, engine, lang, voice]).encode()
+        ).hexdigest()
+        output = folder / key
+        output.mkdir(exist_ok=True)
+        target = output / "chapter.wav"
+        if not target.exists():
+            source = output / "chapter.txt"
+            source.write_text(text, encoding="utf-8")
+            cmd = [
+                program or "book2speech",
+                str(source),
+                "--engine",
+                engine,
+                "--language",
+                lang,
+                "--output",
+                str(output),
+                "--format",
+                "wav",
+                "--flexible-chunks",
+                "--max-chars",
+                "450",
+            ]
+            if engine == "kokoro":
+                cmd.extend(
+                    [
+                        "--lang-code",
+                        {
+                            "en": "b" if voice.startswith("b") else "a",
+                            "es": "e",
+                            "fr": "f",
+                            "hi": "h",
+                            "it": "i",
+                            "ja": "j",
+                            "pt": "p",
+                            "zh": "z",
+                        }[lang],
+                    ]
+                )
+                if voice:
+                    cmd.extend(["--voice", voice])
+            elif voice:
+                cmd.extend(["--style", voice])
+            with (output / "speech.log").open("w") as log:
+                run = subprocess.run(
+                    cmd, check=False, stdout=log, stderr=subprocess.STDOUT
+                )
+            if run.returncode:
+                raise RuntimeError(f"Book2Speech failed. See {output / 'speech.log'}")
+            manifest = max(
+                output.rglob("manifest.json"), key=lambda p: p.stat().st_mtime
+            )
+            entries = json.loads(manifest.read_text(encoding="utf-8"))["chapters"]
+            import wave
+
+            temp = target.with_suffix(".tmp")
+            with wave.open(str(temp), "wb") as out:
+                for n, entry in enumerate(entries):
+                    with wave.open(str(manifest.parent / entry["file"]), "rb") as part:
+                        if not n:
+                            out.setparams(part.getparams())
+                        if out.getparams()[:3] != part.getparams()[:3]:
+                            raise ValueError("Incompatible chapter audio")
+                        while data := part.readframes(65536):
+                            out.writeframes(data)
+            temp.replace(target)
+        c["audio"][lang] = target.as_uri()
+    return book
+
+
+def freedict(source, target):
+    name = "-".join(models.LANGUAGES[x][1][:3] for x in (source, target))
+    with request("https://freedict.org/freedict-database.json") as f:
+        db = json.load(f)
+    release = next(
+        (
+            r
+            for d in db
+            if d.get("name") == name
+            for r in d["releases"]
+            if r["platform"] == "src"
+        ),
+        None,
+    )
+    if not release:
+        raise ValueError(f"No FreeDict source for {name}. Choose a local dictionary.")
+    if urlsplit(release["URL"]).hostname != "download.freedict.org":
+        raise ValueError("Unexpected FreeDict mirror")
+    return download(
+        release["URL"],
+        CACHE / (release["checksum"] + ".tar.xz"),
+        checksum=release["checksum"],
+    )
+
+
+def wordlist(path):
+    if path.suffix == ".json":
+        entries = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(entries, dict):
+            raise ValueError("Expected a JSON object of headwords")
+        result = {}
+        for word, values in entries.items():
+            if isinstance(values, str):
+                values = [values]
+            if not isinstance(values, list) or not all(
+                isinstance(v, str) for v in values
+            ):
+                raise ValueError("Expected a string or list of strings for each word")
+            result[word.lower()] = values
+        return result
+    if path.suffix != ".dat":
+        return reader.dictionary(path)
+    entries = {}
+    with path.open("rb") as f:
+        encoding = f.readline().decode("ascii").strip()
+        for line in f:
+            word, count = line.decode(encoding).strip().rsplit("|", 1)
+            values = []
+            for _ in range(int(count)):
+                values.extend(
+                    v
+                    for v in next(f).decode(encoding).strip().split("|")[1:]
+                    if v and "(" not in v
+                )
+            if values:
+                entries[word.lower()] = list(dict.fromkeys(values))[:12]
+    return entries
+
+
+def align(a, b):
+    """Minimum-cost monotonic paragraph groups, retaining every paragraph."""
+    ratio = sum(map(len, b)) / sum(map(len, a))
+    costs = {(0, 0): 0}
+    steps = {}
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            for m, n in [(1, 1), (1, 2), (2, 1), (1, 3), (3, 1)]:
+                prev = (i - m, j - n)
+                if prev not in costs:
+                    continue
+                x = sum(map(len, a[i - m : i])) * ratio
+                y = sum(map(len, b[j - n : j]))
+                cost = costs[prev] + (x - y) ** 2 / (x + y) + 14 * (m + n - 2)
+                if cost < costs.get((i, j), math.inf):
+                    costs[i, j] = cost
+                    steps[i, j] = prev
+    rows = []
+    i, j = len(a), len(b)
+    while i or j:
+        u, v = steps[i, j]
+        rows.append(["\n\n".join(a[u:i]), "\n\n".join(b[v:j]), True])
+        i, j = u, v
+    return rows[::-1]

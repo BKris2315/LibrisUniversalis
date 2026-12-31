@@ -3,13 +3,13 @@
 import argparse
 import hashlib
 import json
-import math
 import shutil
 from pathlib import Path
 from urllib.request import urlopen
 
 from bs4 import BeautifulSoup
 
+from libris.catalog import align
 from libris.reader import LIBRARY, chapter, dictionary, publish
 
 RECORDINGS = {
@@ -69,32 +69,6 @@ def texts(folder):
     return zip(original, translation)
 
 
-def align(a, b):
-    """Minimum-cost monotonic paragraph groups, retaining every paragraph."""
-    ratio = sum(map(len, b)) / sum(map(len, a))
-    costs = {(0, 0): 0}
-    steps = {}
-    for i in range(1, len(a) + 1):
-        for j in range(1, len(b) + 1):
-            for m, n in [(1, 1), (1, 2), (2, 1), (1, 3), (3, 1)]:
-                prev = (i - m, j - n)
-                if prev not in costs:
-                    continue
-                x = sum(map(len, a[i - m : i])) * ratio
-                y = sum(map(len, b[j - n : j]))
-                cost = costs[prev] + (x - y) ** 2 / (x + y) + 14 * (m + n - 2)
-                if cost < costs.get((i, j), math.inf):
-                    costs[i, j] = cost
-                    steps[i, j] = prev
-    rows = []
-    i, j = len(a), len(b)
-    while i or j:
-        u, v = steps[i, j]
-        rows.append(["\n\n".join(a[u:i]), "\n\n".join(b[v:j]), True])
-        i, j = u, v
-    return rows[::-1]
-
-
 def install(folder, library, audio):
     db = json.loads(
         fetch(
@@ -125,6 +99,8 @@ def install(folder, library, audio):
         chapters.append(c)
     book = {
         "title": "Dr Jekyll and Mr Hyde · R. L. Stevenson",
+        "author": "Stevenson, Robert Louis",
+        "gutenberg": "43",
         "langs": ["en", "es"],
         "chapters": chapters,
         "note": "Spanish by Emilio Augusto Soulère · Approximate paragraph matches · Tap a word for FreeDict.",

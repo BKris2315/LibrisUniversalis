@@ -157,8 +157,10 @@ def load_book(path, source, target, library):
         if not chapters:
             chapters.append(chapter(path.stem))
         chapters[-1]["rows"].extend([s, "", i == 0] for i, s in enumerate(p.sentences))
+    info = metadata(path)
     return {
-        "title": metadata(path).title,
+        "title": info.title,
+        "author": info.author,
         "langs": [source],
         "chapters": [c for c in chapters if c["rows"]],
         "lookup": target,
@@ -233,7 +235,11 @@ def publish(library, book=None, dictionaries=None):
                 current["audio"] = {**old["audio"], **current["audio"]}
         shelf["books"][key] = book
         shelf["current"] = key
-    shelf["words"].update(dictionaries or {})
+    for key, entries in (dictionaries or {}).items():
+        if entries:
+            shelf["words"][key] = entries
+        else:
+            shelf["words"].pop(key, None)
     payload = json.dumps(shelf, ensure_ascii=False, separators=(",", ":"))
     data.with_suffix(".tmp").write_text(payload, encoding="utf-8")
     data.with_suffix(".tmp").replace(data)
@@ -262,26 +268,13 @@ def prepare(
     library.mkdir(parents=True, exist_ok=True)
     book = load_book(path, source, target, library) if path else None
     if model:
-        from . import models
-        from .core import Job
+        from .catalog import translate
 
-        if not book or len(book["langs"]) != 1:
-            raise ValueError("Choose a single-language book to translate.")
-        language = book["langs"][0].split("-")[0].lower()
-        if language == target:
-            raise ValueError("Choose a different target language.")
-        if models.external(model) and (weights or device != "auto"):
-            raise ValueError("Set weights and device in the local server.")
-        job = Job(path, language, target, model, device, weights=weights)
-        translate = (models.server if models.external(model) else models.transformer)(
-            job
+        if not book:
+            raise ValueError("Choose a book to translate.")
+        translate(
+            book, target, model, device, weights, lambda text: print(text, flush=True)
         )
-        for i, c in enumerate(book["chapters"], 1):
-            print(f"Translating chapter {i} of {len(book['chapters'])}", flush=True)
-            for row in c["rows"]:
-                row[1] = models.translate_full(row[0], translate)
-        book["langs"] = [language, target]
-        book["note"] = f"Translated with {model} · Tap a word for its meaning."
     if manifest:
         if not book:
             raise ValueError("Choose a book for the narration")

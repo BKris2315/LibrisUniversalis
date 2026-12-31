@@ -43,15 +43,17 @@ function lookup(word, side) {
     }
   }
   const meaning = Array.isArray(values) ? values.join(" · ") :
-    (shelf.words[pair] ? "No local entry" : "No dictionary installed for this direction. Use libris read --freedict with a FreeDict source archive.");
+    (shelf.words[pair] ? "No local entry" : "No dictionary installed for this direction. Open Library → Word tools to install one.");
   $("h2").textContent = word;
   $("#info").textContent = label+"\n"+meaning;
+  const synonyms = shelf.words["synonyms-"+lang.split("-")[0]]?.[key];
+  if (Array.isArray(synonyms)) $("#info").textContent += "\n\nSynonyms\n"+synonyms.join(" · ");
   const id = pair + "/" + key;
   $("#save").hidden = false;
   $("#save").textContent = state.words[id] ? "Remove word" : "Save word";
   $("#save").onclick = () => {
     if (state.words[id]) delete state.words[id];
-    else state.words[id] = word+"  ·  "+label+"\n"+meaning;
+    else state.words[id] = word+"  ·  "+$("#info").textContent;
     persist();
     dialog.close();
   };
@@ -229,7 +231,7 @@ $("#next").onclick = () => openChapter(position.chapter+1);
 $("#chapters").onchange = () => openChapter($("#chapters").selectedIndex);
 $("#books").onchange = openBook;
 for (const [id,b] of Object.entries(shelf.books)) {
-  $("#books").add(new Option(b.title,id));
+  $("#books").add(new Option(b.langs.join(" + ").toUpperCase()+" · "+b.title,id));
 }
 if (shelf.current) {
   $("#books").value = shelf.current;
