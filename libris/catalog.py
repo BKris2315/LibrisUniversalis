@@ -48,7 +48,7 @@ def download(url, path, refresh=False, checksum=None):
                     checksum
                     and hashlib.sha512(temp.read_bytes()).hexdigest() != checksum
                 ):
-                    raise ValueError("FreeDict checksum mismatch")
+                    raise ValueError("Download checksum mismatch")
                 temp.replace(path)
             finally:
                 out.close()
@@ -197,6 +197,7 @@ def attach_recording(book, lang, mapping, progress):
         path = download(
             url, CACHE / "audio" / (hashlib.sha256(url.encode()).hexdigest() + ".mp3")
         )
+        book["chapters"][chapter_index].get("timings", {}).pop(lang, None)
         book["chapters"][chapter_index]["audio"][lang] = path.resolve().as_uri()
     return book
 
@@ -211,26 +212,62 @@ def paragraphs(c):
     return result
 
 
-def pair(a, b, mapping):
+def remap_times(chapter, rows, index, language):
+    from .timed_speech import WORD
+
+    cues = chapter.get("timings", {}).get(language, [])
+    if not cues:
+        return []
+
+    def positions(lines, column):
+        return [
+            (i, j)
+            for i, row in enumerate(lines)
+            for j in range(len(WORD.findall(row[column])))
+        ]
+
+    lookup = dict(zip(positions(chapter["rows"], 0), positions(rows, index)))
+    return [
+        [start, *lookup[i, j], end] for start, i, j, end in cues if (i, j) in lookup
+    ]
+
+
+def pair(a, b, mapping, semantic=False, progress=lambda message: None):
     if len(a["langs"]) != 1 or len(b["langs"]) != 1 or a["langs"] == b["langs"]:
         raise ValueError("Choose two single-language editions in different languages.")
     chapters = []
+    encoder = None
+    if semantic:
+        from .matching import Encoder
+
+        progress("Loading multilingual MiniLM…")
+        encoder = Encoder()
     for i, right in mapping:
+        progress(f"Pairing chapter {len(chapters) + 1} of {len(mapping)}")
         left = a["chapters"][i]
         x, y = paragraphs(left), paragraphs(right)
         if len(x) * len(y) > 200000 or max(len(x), len(y)) > 3 * min(len(x), len(y)):
             raise ValueError(
                 "Chapter too large or uneven to pair reliably. Choose closer chapter boundaries."
             )
+        rows = align(x, y, encoder.similarities(x, y) if encoder else None)
+        timings = {}
+        for index, (original, lang) in enumerate(
+            ((left, a["langs"][0]), (right, b["langs"][0]))
+        ):
+            cues = remap_times(original, rows, index, lang)
+            if cues:
+                timings[lang] = cues
         chapters.append(
             {
+                "timings": timings,
                 "title": left["title"] + " / " + right["title"],
-                "rows": align(x, y),
+                "rows": rows,
                 "audio": {**left["audio"], **right["audio"]},
             }
         )
     return {
-        "title": a["title"],
+        "title": a["title"] + " / " + b["title"],
         "author": a.get("author", ""),
         "langs": a["langs"] + b["langs"],
         "chapters": chapters,
@@ -258,7 +295,55 @@ def translate(book, target, model, device, weights, progress):
     return book
 
 
-def generate(book, lang, program, engine, voice, progress):
+def timed_chapter(chapter, side, voice, program, folder, progress):
+    """Invoke the Book2Speech installation without loading torch in the GUI."""
+    lines = [row[side] for row in chapter["rows"]]
+    voice = voice or "af_heart"
+    key = hashlib.sha256(json.dumps([lines, voice, "timed-en-v1"]).encode()).hexdigest()
+    output = folder / key
+    output.mkdir(exist_ok=True)
+    target = output / ("chapter.mp3" if shutil.which("ffmpeg") else "chapter.wav")
+    cues = target.with_suffix(".json")
+    if not target.is_file() or not cues.is_file():
+        source = output / "lines.json"
+        source.write_text(json.dumps(lines, ensure_ascii=False), encoding="utf-8")
+        from .live import interpreter
+
+        python = interpreter(program)
+        if not python:
+            raise ValueError(
+                "Select the Book2Speech executable in its Python environment."
+            )
+        args = [
+            python,
+            str(Path(__file__).with_name("timed_speech.py")),
+            str(source),
+            str(target),
+            voice,
+        ]
+        log = output / "speech.log"
+        with (
+            log.open("w") as err,
+            subprocess.Popen(
+                args, stdout=subprocess.PIPE, stderr=err, text=True
+            ) as process,
+        ):
+            try:
+                for line in process.stdout:
+                    if line.startswith("chunk "):
+                        progress(line.strip())
+            except InterruptedError:
+                process.terminate()
+                raise
+            if process.wait():
+                raise RuntimeError(
+                    f"Timed Kokoro failed. Check the Book2Speech Python environment and {log}"
+                )
+    chapter["audio"]["en"] = target.as_uri()
+    chapter.setdefault("timings", {})["en"] = json.loads(cues.read_bytes())
+
+
+def generate(book, lang, program, engine, voice, progress, selected=None):
     if lang not in book["langs"]:
         raise ValueError("Add the text in this language first.")
     if not program and not shutil.which("book2speech"):
@@ -266,6 +351,8 @@ def generate(book, lang, program, engine, voice, progress):
             "Book2Speech CLI not found. Use Browse to choose the book2speech executable."
         )
     side = book["langs"].index(lang)
+    if engine == "timed" and lang != "en":
+        raise ValueError("Timed Kokoro currently requires English text.")
     if engine == "kokoro" and lang not in (
         "en",
         "es",
@@ -280,9 +367,22 @@ def generate(book, lang, program, engine, voice, progress):
     folder = reader.LIBRARY / "narration"
     folder.mkdir(parents=True, exist_ok=True)
     for i, c in enumerate(book["chapters"], 1):
+        if selected is not None and i - 1 not in selected:
+            continue
         progress(
             f"Generating {lang.upper()} audio · chapter {i}/{len(book['chapters'])}"
         )
+        c.get("timings", {}).pop(lang, None)
+        if engine == "timed":
+            timed_chapter(
+                c,
+                side,
+                voice,
+                program,
+                folder,
+                lambda msg: progress(f"Chapter {i} · {msg}"),
+            )
+            continue
         text = "\n\n".join(r[side] for r in c["rows"])
         key = hashlib.sha256(
             json.dumps([text, engine, lang, voice]).encode()
@@ -414,20 +514,27 @@ def wordlist(path):
     return entries
 
 
-def align(a, b):
+GROUPS = [(1, 1), (1, 2), (2, 1), (1, 3), (3, 1)]
+
+
+def align(a, b, similarities=None):
     """Minimum-cost monotonic paragraph groups, retaining every paragraph."""
     ratio = sum(map(len, b)) / sum(map(len, a))
     costs = {(0, 0): 0}
     steps = {}
     for i in range(1, len(a) + 1):
         for j in range(1, len(b) + 1):
-            for m, n in [(1, 1), (1, 2), (2, 1), (1, 3), (3, 1)]:
+            for m, n in GROUPS:
                 prev = (i - m, j - n)
                 if prev not in costs:
                     continue
                 x = sum(map(len, a[i - m : i])) * ratio
                 y = sum(map(len, b[j - n : j]))
-                cost = costs[prev] + (x - y) ** 2 / (x + y) + 14 * (m + n - 2)
+                distance = (x - y) ** 2 / max(1, x + y)
+                if similarities is not None:
+                    similarity = float(similarities[m, n][prev])
+                    distance = 0.12 * distance + 25 * (m + n) * (1 - similarity)
+                cost = costs[prev] + distance + 14 * (m + n - 2)
                 if cost < costs.get((i, j), math.inf):
                     costs[i, j] = cost
                     steps[i, j] = prev

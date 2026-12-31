@@ -128,6 +128,7 @@ function drawFiles() {
 }
 function showFiles() {
   stop();
+  $("#workspace").hidden=true;
   $("#files").hidden=false;
   $("main").hidden=$("footer").hidden=$("#home").hidden=$("#books").hidden=true;
   refreshMenu();

@@ -40,6 +40,8 @@ def export(path, library=reader.LIBRARY, audio=True):
     for book in shelf["books"].values():
         for c in book["chapters"]:
             c["audio"] = {k: include(v) for k, v in c["audio"].items()} if audio else {}
+            if not audio:
+                c.pop("timings", None)
             for row in c["rows"]:
                 if len(row) > 3:
                     if audio:
@@ -64,7 +66,9 @@ def export(path, library=reader.LIBRARY, audio=True):
 
 def launch():
     index = reader.prepare()
-    url = index.as_uri() + "#library"
+    from .live import reader_url
+
+    url = reader_url(index, "library")
     candidates = ["google-chrome", "chromium", "chromium-browser", "msedge", "chrome"]
     if os.name == "nt":
         for env in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):

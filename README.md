@@ -9,6 +9,14 @@ Try the [sample input](examples/story.txt) or download and open the [Spanish](ex
 
 [Linux executable and theme previews](docs/linux.md) · [Dark](docs/images/desktop-dark.png) · [Light](docs/images/desktop-light.png)
 
+## Read an existing translation
+
+Open **Library → Editions** and search by translated title, author and language. Download an available Gutenberg EPUB, open a library listing or pair a local edition. Optional multilingual MiniLM compares paragraph meaning on your CPU. The original, the paired edition and any machine translation remain separate.
+
+The desktop reader can [narrate English on demand](docs/reader.md#listen-as-you-read) using Book2Speech and Kokoro. Select a voice, choose a passage and press Play. A highlight follows the current word.
+
+![Libris reading a bilingual chapter with live narration](docs/images/live-reader.png)
+
 ## Standalone reader
 
 Run `libris-reader` or `python -m libris library` for a searchable file list. **Add files** imports books from the device. **Library → Export shelf** in the desktop translator prepares a ZIP for another computer or the Android reader. See the [Linux, Windows and Android guide](docs/standalone.md) and [file list preview](docs/images/reader-files.png).

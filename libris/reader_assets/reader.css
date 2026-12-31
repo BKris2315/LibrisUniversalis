@@ -96,3 +96,45 @@ details p {margin-top:12px;text-align:left}
   #voice {max-width:calc(100% - 90px)}
   .end button {flex:1}
 }
+.word.spoken {background:#ffc04d;color:#181e23;box-shadow:0 0 0 2px #ffc04d;border-radius:2px}
+#workspace {display:grid;grid-template-columns:clamp(220px,22vw,320px) minmax(0,1fr)}
+#workspace main {min-width:0;width:100%;padding:24px clamp(24px,4vw,70px) 210px}
+#workspace nav {margin-bottom:36px;border-bottom:1px solid var(--panel);padding:0 0 22px}
+aside {position:sticky;top:0;align-self:start;display:flex;flex-direction:column;
+  height:calc(100dvh - 148px);background:var(--panel);border-right:1px solid var(--ink)}
+.railTitle {font:bold 12px monospace;letter-spacing:.16em;padding:22px 18px 14px;color:var(--secondary)}
+#toc {overflow:auto;padding:0 10px 24px}
+#toc button {width:100%;display:block;padding:13px 10px;border:0;border-left:4px solid transparent;
+  background:none;font:14px/1.45 system-ui,sans-serif;box-shadow:none;text-align:left;overflow-wrap:anywhere;border-radius:0}
+#toc button:hover {background:var(--key)}
+#toc [aria-current] {background:var(--paper);border-color:#e97b43;font-weight:650}
+#label {font-size:12px}
+#title {font-size:clamp(26px,3vw,40px);text-wrap:balance}
+#note {font-size:13px;color:var(--secondary)}
+#workspace article {line-height:1.75}
+#workspace .active {background:color-mix(in srgb,var(--mark) 32%,transparent)}
+#workspace .spoken {border-radius:3px}
+#progress {position:absolute;top:-3px;left:0;display:block;width:100%;height:4px;border:0;accent-color:#e97b43}
+#progress::-webkit-progress-bar {background:var(--ink)}
+#progress::-webkit-progress-value {background:#e97b43}
+footer {padding:13px 18px;gap:12px}
+#status {font-size:12px;max-width:290px;overflow-wrap:anywhere}
+#speak {min-width:110px}
+body.focus #workspace {display:block}
+body.focus aside {display:none}
+@media(min-width:1000px){#workspace:not([hidden]) #chapters {max-width:320px}}
+@media(max-width:980px){
+  #workspace {display:block}
+  aside,#focus {display:none}
+  footer {gap:8px;padding:10px}
+  #status {text-align:center}
+}
+@media(max-width:620px){
+  #workspace main {padding:18px 18px 260px}
+  #workspace nav {gap:8px;margin-bottom:20px}
+  footer select {min-width:0}
+  #preset,#voice {max-width:46%}
+  #status {width:100%;max-width:100%}
+  #speak {min-width:88px}
+  audio {width:min(100%,320px)}
+}

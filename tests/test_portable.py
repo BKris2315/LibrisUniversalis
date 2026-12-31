@@ -57,6 +57,7 @@ class PortableTests(unittest.TestCase):
     def test_launcher(self):
         with (
             patch("libris.reader.prepare", return_value=self.index),
+            patch("libris.live.interpreter", return_value=None),
             patch("shutil.which", return_value="chrome"),
             patch("subprocess.Popen") as launch,
         ):

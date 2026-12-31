@@ -2,11 +2,13 @@
 
 import copy
 import json
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -101,6 +103,14 @@ class Mapping(QDialog):
         preview = QTextEdit()
         preview.setReadOnly(True)
         layout.addWidget(preview)
+        if isinstance(right[0], dict):
+            from .matching import paths
+
+            self.semantic = QCheckBox(
+                "Compare meaning with multilingual MiniLM · 122 MiB on first use"
+            )
+            self.semantic.setChecked(all(p.is_file() for p in paths()))
+            layout.addWidget(self.semantic)
         controls = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         controls.addButton(action, QDialogButtonBox.ButtonRole.AcceptRole)
         controls.accepted.connect(self.accept)
@@ -109,6 +119,25 @@ class Mapping(QDialog):
         self.left.setRange(1, len(left))
         self.right.setRange(1, len(right))
         self.count.setRange(1, min(len(left), len(right)))
+        if isinstance(right[0], dict):
+
+            def prologue(chapters):
+                return next(
+                    (
+                        i
+                        for i, c in enumerate(chapters, 1)
+                        if re.search(
+                            r"\b(prologue|eloszo|prologo|prolog)\b",
+                            catalog.fold(c["title"]),
+                        )
+                    ),
+                    None,
+                )
+
+            starts = prologue(left), prologue(right)
+            if all(starts):
+                self.left.setValue(starts[0])
+                self.right.setValue(starts[1])
         self.count.setValue(self.count.maximum())
 
         def refresh():
@@ -269,6 +298,7 @@ class Library(QDialog):
             label("TRANSLATE INTO"),
             self.destination,
             button("Translate book", self.translate),
+            button("Translate + narrate", lambda: self.translate(True)),
         )
         create.addWidget(
             label(
@@ -278,7 +308,11 @@ class Library(QDialog):
             )
         )
         self.side = choice()
-        self.engine = menu({"kokoro": "Kokoro", "omnivoice": "OmniVoice"})
+        self.engine = menu(
+            {"timed": "Kokoro · timed EN", "kokoro": "Kokoro", "omnivoice": "OmniVoice"}
+        )
+        self.side.currentIndexChanged.connect(self.default_voice)
+        self.scope = choice()
         self.voice = QLineEdit()
         self.voice.setPlaceholderText("Voice ID or OmniVoice style (optional)")
         self.program = QLineEdit(parent.settings.value("speechPath", ""))
@@ -288,11 +322,50 @@ class Library(QDialog):
         row(create, self.program, button("Browse", self.program_path))
         row(
             create,
+            label("CHAPTERS"),
+            self.scope,
+            button("Align recording", self.align_audio),
+        ).setStretch(1, 1)
+        row(
+            create,
             button("Attach manifest", self.manifest),
             button("Generate audiobook", self.generate),
         )
         create.addStretch()
+        lookup = self.tab("Editions")
+        self.edition_page = lookup.parentWidget()
+        self.foreign_title = QLineEdit()
+        self.foreign_title.setPlaceholderText("Published title in the other language")
+        self.writer = QLineEdit()
+        self.writer.setPlaceholderText("Author")
+        self.foreign_lang = menu(languages, self.lang[1].currentData())
+        lookup.addWidget(label("FIND A PUBLISHED EDITION FOR THE ACTIVE BOOK"))
+        row(
+            lookup,
+            self.foreign_title,
+            self.writer,
+            self.foreign_lang,
+            button("Find editions", self.find_editions),
+        )
+        self.foreign_title.returnPressed.connect(self.find_editions)
+        self.hits = QListWidget()
+        lookup.addWidget(self.hits)
+        row(
+            lookup,
+            button("Open listing", self.open_listing),
+            button("Download and pair", self.acquire),
+            button("Pair local file", self.local_pair),
+        )
+        lookup.addWidget(
+            label(
+                "Loans open at the provider. Pair a DRM-free file or use Pair and create for machine translation.",
+                "hint",
+            )
+        )
         words = self.tab("Word tools")
+        self.foreign_lang.currentIndexChanged.connect(self.hits.clear)
+        self.foreign_title.textEdited.connect(self.hits.clear)
+        self.writer.textEdited.connect(self.hits.clear)
         self.direction = choice()
         self.resources = QTextEdit()
         self.resources.setReadOnly(True)
@@ -396,6 +469,7 @@ class Library(QDialog):
                 f"{LANGUAGES[x][0]} → {LANGUAGES[y][0]}", x + "-" + y
             )
         self.destination.setCurrentIndex(self.destination.findData(b))
+        self.foreign_lang.setCurrentIndex(self.foreign_lang.findData(b))
         self.results = [[], []]
         self.show_audio([])
         self.status.setText("Choose Search to list Gutenberg books in these languages.")
@@ -428,13 +502,29 @@ class Library(QDialog):
         return self.books.get(self.shelf.currentData())
 
     def selected(self):
+        self.hits.clear()
         self.other.clear()
         self.side.clear()
+        self.scope.clear()
         book = self.book()
         if not book:
             self.summary.setText("No books yet")
             return
+        self.writer.setText(book.get("author", ""))
+        self.foreign_title.setText(
+            book.get("publishedTitle", book["title"].split(" · ")[0])
+        )
+        lang = (
+            self.codes()[1] if book["langs"][0] == self.codes()[0] else self.codes()[0]
+        )
+        if book["langs"][0] != "en" and lang == book["langs"][0]:
+            lang = "en"
+        self.foreign_lang.setCurrentIndex(self.foreign_lang.findData(lang))
         n = len(book["chapters"])
+        self.scope.addItem("All missing chapters", "missing")
+        self.scope.addItem("Entire book", "all")
+        for index, c in enumerate(book["chapters"]):
+            self.scope.addItem(f"{index + 1} · {c['title']}", index)
         parts = [f"{n} chapters"]
         for lang in book["langs"]:
             self.side.addItem(lang.upper(), lang)
@@ -484,7 +574,11 @@ class Library(QDialog):
             book = self.book()
 
             def launch(index):
-                if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(index))):
+                from .live import reader_url
+
+                if not QDesktopServices.openUrl(
+                    QUrl(reader_url(index, program=self.program.text().strip()))
+                ):
                     self.status.setText(str(index))
 
             self.task(
@@ -510,7 +604,50 @@ class Library(QDialog):
             book["author"] = metadata(Path(path)).author
             return book
 
-        self.task("Reading local book…", load, self.save)
+        def review(book):
+            if not book["chapters"]:
+                self.status.setText("No readable text. This PDF may need OCR.")
+                return
+            dialog = QDialog(self)
+            dialog.setObjectName("window")
+            dialog.setWindowTitle("Import and look up editions")
+            layout = QVBoxLayout(dialog)
+            stem = book["title"]
+            author = book.get("author", "")
+            if not author and " - " in stem:
+                stem, author = stem.rsplit(" - ", 1)
+                stem = re.sub(r"^.*?\s-\d+-\s+", "", stem)
+            name = QLineEdit(stem)
+            writer = QLineEdit(author)
+            layout.addWidget(label("TITLE"))
+            layout.addWidget(name)
+            layout.addWidget(label("AUTHOR"))
+            layout.addWidget(writer)
+            alt = QLineEdit()
+            alt.setPlaceholderText("Optional title in the other language")
+            layout.addWidget(label("PUBLISHED TITLE IN TARGET LANGUAGE"))
+            layout.addWidget(alt)
+            check = QCheckBox("Search catalogues using author and title")
+            check.setChecked(True)
+            layout.addWidget(check)
+            buttons = QDialogButtonBox(
+                QDialogButtonBox.StandardButton.Ok
+                | QDialogButtonBox.StandardButton.Cancel
+            )
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            if not dialog.exec():
+                return
+            book["title"] = name.text().strip() or book["title"]
+            book["author"] = writer.text().strip()
+            if alt.text().strip():
+                book["publishedTitle"] = alt.text().strip()
+            self.save(book)
+            if check.isChecked():
+                self.use_title()
+
+        self.task("Reading local book…", load, review)
 
     def use_title(self):
         if not self.need():
@@ -526,6 +663,15 @@ class Library(QDialog):
             if original:
                 self.show_related(original)
             elif author:
+                names = catalog.tokens(author.split(";")[0])
+                for i, group in enumerate(self.results):
+                    self.results[i] = [
+                        x
+                        for x in group
+                        if names <= catalog.tokens(x[2])
+                        or catalog.score(title, x[1]) >= 0.35
+                    ]
+                    self.page(i, 0)
                 self.active_audio()
             elif options:
                 match = max(options, key=lambda x: catalog.score(title, x[1]))
@@ -636,8 +782,40 @@ class Library(QDialog):
         self.task(
             "Checking LibriVox…",
             lambda p: catalog.recordings(term, author),
-            self.show_audio,
+            self.source_results if reference else self.show_audio,
         )
+
+    def source_results(self, items):
+        self.show_audio(items)
+        if (
+            self.book()
+            and self.book().get("publishedTitle")
+            and self.reference[0] == self.book()["title"]
+        ):
+            self.find_editions()
+            return
+        title, number = self.reference
+        proposed = sum(
+            catalog.recording_score(x, title, number) > 0
+            for group in self.audio
+            for x in group
+        )
+        other = self.results[1]
+        if proposed:
+            self.tabs.setCurrentIndex(1)
+            self.status.setText(
+                f"{proposed} suggested recordings · Review the language, edition and tracks before downloading."
+            )
+        elif other:
+            self.tabs.setCurrentIndex(0)
+            self.status.setText(
+                "Check the editions below. No clear audio match. Use Pair and create for missing text or narration."
+            )
+        else:
+            self.tabs.setCurrentIndex(2)
+            self.status.setText(
+                "No target edition or clear narration match found. Translate the book, then select the narration language."
+            )
 
     def show_audio(self, items):
         for i, combo in enumerate(self.recordings):
@@ -710,6 +888,110 @@ class Library(QDialog):
 
         self.task("Loading chapter list…", lambda p: catalog.tracks(item["id"]), review)
 
+    def find_editions(self):
+        from .published import find
+
+        title = self.foreign_title.text()
+        author = self.writer.text()
+        lang = self.foreign_lang.currentData()
+        entries = self.catalogue
+        self.hits.clear()
+
+        def search(p):
+            try:
+                data = entries or catalog.gutenberg()
+            except (OSError, ValueError) as exc:
+                hits, warning = find(title, author, lang, [])
+                return [], (hits, f"Gutenberg unavailable ({exc}). " + warning)
+            return data, find(title, author, lang, data)
+
+        def done(result):
+            self.catalogue, (self.found, warning) = result
+            for hit in self.found:
+                self.hits.addItem(hit["label"] + "   ·   " + hit["name"])
+            self.hits.setCurrentRow(0)
+            self.status.setText(
+                warning
+                or (
+                    f"{len(self.found)} results · Check the edition and access type."
+                    if self.found
+                    else "No edition found. Import a local file or choose Pair and create."
+                )
+            )
+            self.tabs.setCurrentWidget(self.edition_page)
+
+        self.task("Looking up published editions…", search, done)
+
+    def open_listing(self):
+        if self.hits.currentRow() >= 0:
+            QDesktopServices.openUrl(QUrl(self.found[self.hits.currentRow()]["url"]))
+
+    def pair_base(self):
+        active = self.book()
+        if not active:
+            return None
+        if len(active["langs"]) == 1:
+            return active
+        # A previous machine translation can be replaced without editing its shelf entry.
+        if active.get("sourceKey") in self.books:
+            return self.books[active["sourceKey"]]
+        self.status.setText(
+            "Select the original single-language book on the shelf first."
+        )
+        return None
+
+    def acquire(self):
+        if self.hits.currentRow() < 0:
+            return
+        entry = self.found[self.hits.currentRow()].get("entry")
+        if not entry:
+            self.status.setText(
+                "This result is a listing. Open it at the provider and pair a downloadable file if available."
+            )
+            return
+        base = self.pair_base()
+        if base:
+            lang = self.foreign_lang.currentData()
+            self.task(
+                "Downloading published EPUB…",
+                lambda p: catalog.edition(entry, lang, base["langs"][0]),
+                lambda other: self.review_pair(base, other),
+            )
+
+    def local_pair(self):
+        base = self.pair_base()
+        if not base:
+            return
+        lang = self.foreign_lang.currentData()
+        file = QFileDialog.getOpenFileName(
+            self,
+            "Select the other edition",
+            "",
+            "Books (" + " ".join("*." + fmt for fmt in INPUTS) + ")",
+        )[0]
+        if file:
+            self.task(
+                "Reading second edition…",
+                lambda p: reader.load_book(
+                    Path(file), lang, base["langs"][0], reader.LIBRARY
+                ),
+                lambda other: self.review_pair(base, other),
+            )
+
+    def review_pair(self, base, other):
+        if other["langs"] == base["langs"] or not other["chapters"]:
+            self.status.setText("Choose a readable edition in a different language.")
+            return
+        self.save(other)
+        dialog = Mapping(self, base["chapters"], other["chapters"], "Pair editions")
+        if dialog.exec():
+            semantic = dialog.semantic.isChecked()
+            self.task(
+                "Aligning existing editions…",
+                lambda p: catalog.pair(base, other, dialog.mapping, semantic, p),
+                self.save,
+            )
+
     def combine(self):
         if not self.need() or not self.other.count():
             self.status.setText(
@@ -719,25 +1001,47 @@ class Library(QDialog):
         a, b = self.book(), self.books[self.other.currentData()]
         dialog = Mapping(self, a["chapters"], b["chapters"], "Pair chapters")
         if dialog.exec():
+            semantic = dialog.semantic.isChecked()
             self.task(
                 "Matching paragraphs…",
-                lambda p: catalog.pair(a, b, dialog.mapping),
+                lambda p: catalog.pair(a, b, dialog.mapping, semantic, p),
                 self.save,
             )
 
-    def translate(self):
+    def translate(self, narrate=False):
         if not self.need():
             return
         book = copy.deepcopy(self.book())
+        book["sourceKey"] = self.shelf.currentData()
         target = self.destination.currentData()
         model = self.host.model.currentData()
         device = "auto" if external(model) else self.host.device.currentData()
         weights = self.host.weights.text()
         path = Path(weights) if weights and not external(model) else None
+        selection = self.scope.currentData()
+
+        def ready(translated):
+            self.save(translated)
+            self.side.setCurrentIndex(self.side.findData(target))
+            if narrate:
+                self.scope.setCurrentIndex(self.scope.findData(selection))
+                self.generate()
+
+        if (
+            narrate
+            and self.scope.currentData() in ("all", "missing")
+            and QMessageBox.question(
+                self,
+                "Translate and narrate",
+                "Translate the whole book and generate narration for the selected chapters? Full-book narration can take hours and use gigabytes of storage.",
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
         self.task(
             "Loading translation model…",
             lambda p: catalog.translate(book, target, model, device, path, p),
-            self.save,
+            ready,
         )
 
     def program_path(self):
@@ -772,22 +1076,81 @@ class Library(QDialog):
 
             self.task("Attaching audio…", load, self.save)
 
+    def default_voice(self):
+        lang = self.side.currentData()
+        engine = (
+            "kokoro"
+            if lang in ("es", "fr", "hi", "it", "ja", "pt", "zh")
+            else "omnivoice"
+        )
+        self.engine.setCurrentIndex(
+            self.engine.findData("timed" if lang == "en" else engine)
+        )
+
+    def chapter_indices(self, lang, align=False):
+        scope = self.scope.currentData()
+        result = []
+        for i, c in enumerate(self.book()["chapters"]):
+            recorded = lang in c["audio"]
+            if align and not recorded:
+                continue
+            if scope == "missing":
+                if (align and c.get("timings", {}).get(lang)) or (
+                    not align and recorded
+                ):
+                    continue
+            elif scope != "all" and scope != i:
+                continue
+            result.append(i)
+        if not result:
+            self.status.setText(
+                "No eligible chapters. Check the language, recording and chapter selection."
+            )
+        return result
+
+    def align_audio(self):
+        from .align import align
+
+        if not self.need():
+            return
+        lang = self.side.currentData()
+        indices = self.chapter_indices(lang, True)
+        if indices:
+            book = copy.deepcopy(self.book())
+            self.task(
+                "Preparing Whisper word alignment…",
+                lambda p: align(book, lang, indices, p),
+                self.save,
+            )
+
     def generate(self):
         if not self.need():
             return
         lang = self.side.currentData()
-        if not self.replace_audio(lang):
+        indices = self.chapter_indices(lang)
+        if not indices or (
+            self.scope.currentData() != "missing" and not self.replace_audio(lang)
+        ):
             return
         program = self.program.text().strip()
         self.host.settings.setValue("speechPath", program)
         engine = self.engine.currentData()
         voice = self.voice.text().strip()
         book = copy.deepcopy(self.book())
-        self.task(
-            "Starting Book2Speech…",
-            lambda p: catalog.generate(book, lang, program, engine, voice, p),
-            self.save,
-        )
+
+        def render(progress):
+            for i in indices:
+                catalog.generate(
+                    book, lang, program, engine, voice, progress, selected={i}
+                )
+                reader.publish(reader.LIBRARY, book)
+            return book
+
+        def completed(book):
+            self.save(book)
+            self.side.setCurrentIndex(self.side.findData(lang))
+
+        self.task("Starting Book2Speech…", render, completed)
 
     def lexicon(self, thesaurus):
         code = self.direction.currentData()

@@ -64,6 +64,71 @@ def metadata(path):
     return Metadata(path.stem)
 
 
+def pdf_blocks(pages):
+    """Recognize chapter headings at page starts and rejoin wrapped lines."""
+    pending = []
+    for page in pages:
+        lines = [line.rstrip() for line in page.splitlines() if line.strip()]
+        if not lines:
+            continue
+        i = int(
+            bool(re.fullmatch(r"[IVXLCDM]+\.\s*kötet", lines[0].strip(), re.IGNORECASE))
+        )
+        if len(lines) > i and re.fullmatch(
+            r"(?:[\w.-]+ fejezet|előszó|tartalomjegyzék|chapter [\w.-]+|prologue|epilogue)",
+            lines[i].strip(),
+            re.IGNORECASE,
+        ):
+            if pending:
+                yield " ".join(pending), 0
+                pending = []
+            i += 1
+            if (
+                len(lines) > i
+                and lines[i].strip().isupper()
+                and len(lines[i].strip()) < 90
+            ):
+                i += 1
+            yield " · ".join(x.strip() for x in lines[:i]), 1
+            lines = lines[i:]
+        for line in lines:
+            text = line.strip()
+            if pending and (
+                line.startswith("  ")
+                or text.startswith(("– ", "— "))
+                or pending[-1].endswith((".", "!", "?", "”"))
+            ):
+                yield " ".join(pending), 0
+                pending = []
+            pending.append(text)
+    if pending:
+        yield " ".join(pending), 0
+
+
+def pdf_pages(path, pdf):
+    # Some Chromium-generated PDFs have text only in nested form objects.
+    sample = pdf.pages[: min(4, len(pdf.pages))]
+    if any(
+        not p.extract_text(
+            extraction_mode="layout", layout_mode_strip_rotated=False
+        ).strip()
+        and p.extract_text().strip()
+        for p in sample
+    ):
+        if tool := shutil.which("pdftotext"):
+            data = subprocess.run(
+                [tool, "-layout", "-enc", "UTF-8", str(path), "-"], capture_output=True
+            )
+            if data.returncode == 0 and data.stdout.strip():
+                yield from data.stdout.decode("utf-8").split("\f")
+                return
+    for page in pdf.pages:
+        text = page.extract_text(
+            extraction_mode="layout", layout_mode_strip_rotated=False
+        )
+        yield text if text.strip() else page.extract_text()
+
+
 def _blocks(path):
     fmt = path.suffix.lower()[1:]
     if fmt not in INPUTS:
@@ -79,13 +144,7 @@ def _blocks(path):
         from pypdf import PdfReader
 
         with path.open("rb") as stream:
-            for page in PdfReader(stream).pages:
-                # Infer paragraph gaps from the vertical positions of text runs.
-                text = page.extract_text(
-                    extraction_mode="layout", layout_mode_strip_rotated=False
-                )
-                for part in re.split(r"\n\s*\n", text or page.extract_text() or ""):
-                    yield part, 0
+            yield from pdf_blocks(pdf_pages(path, PdfReader(stream)))
         return
     with TemporaryDirectory() as folder:
         if fmt in ("azw3", "mobi"):

@@ -76,22 +76,75 @@ function mark(i, follow=false) {
   row = page.children[i];
   row.classList.add("active");
   position.row = i;
+  $("#progress").value=(i+1)/chapter.rows.length;
   persist();
   if (follow) row.scrollIntoView({block:"center"});
 }
+let highlighted, frame, timeline, currentWord=-1;
+function clearWord() {
+  highlighted?.classList.remove("spoken");
+  highlighted=null;
+  currentWord=-1;
+}
+function highlight(i,side,n) {
+  const target=page.children[i]?.querySelector('p[data-side="'+side+'"]')?.querySelectorAll(".word")[n];
+  if (!target || target===highlighted) return;
+  highlighted?.classList.remove("spoken");
+  highlighted=target;
+  target.classList.add("spoken");
+  if (position.row!==i) mark(i);
+  const rect=target.getBoundingClientRect();
+  if (rect.top<10 || rect.bottom>$("footer").getBoundingClientRect().top-10)
+    target.scrollIntoView({block:"center"});
+}
+function wordAt(text,offset) {
+  let index=-1;
+  for (const match of text.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu)) {
+    if (match.index>offset) break;
+    index++;
+  }
+  return index;
+}
+function trackWord() {
+  cancelAnimationFrame(frame);
+  if (!timeline?.length || audio.paused) return;
+  const time=audio.currentTime;
+  let lo=0,hi=timeline.length;
+  while (lo<hi) {
+    const m=(lo+hi)>>1;
+    if (timeline[m][0]<=time) lo=m+1;
+    else hi=m;
+  }
+  const cue=timeline[lo-1];
+  if (cue && time<cue[3]) {
+    if (lo!==currentWord) {
+      highlight(cue[1],book.langs.indexOf($("#voice").value),cue[2]);
+      currentWord=lo;
+    }
+  } else if (highlighted) clearWord();
+  frame=requestAnimationFrame(trackWord);
+}
+audio.addEventListener("playing",trackWord);
+audio.addEventListener("pause",()=>cancelAnimationFrame(frame));
+audio.addEventListener("ended",clearWord);
+audio.addEventListener("seeking",clearWord);
+
 function stop() {
+  stopLive();
+  clearWord();
   audio.pause();
   if (speaking) {
     speaking = null;
     synth.cancel();
   }
-  $("#speak").textContent = "Read aloud";
+  $("#speak").textContent = $("#voice").value.startsWith("live:") ? "▶ Play" : "Read aloud";
 }
 function speak() {
   if (speaking) return stop();
   const side = +$("#voice").value.split(":")[1];
   const phrase = new SpeechSynthesisUtterance(chapter.rows[position.row][side]);
   phrase.lang = book.langs[side];
+  phrase.rate=Number($("#rate").value);
   phrase.voice = selectedVoice;
   speaking = phrase;
   $("#speak").textContent = "Stop";
@@ -107,9 +160,13 @@ function speak() {
     stop();
     $("#status").textContent = "Voice unavailable";
   };
+  phrase.onboundary = event => {
+    if (speaking!==phrase || event.name==="sentence") return;
+    highlight(position.row,side,wordAt(phrase.text,event.charIndex));
+  };
   synth.speak(phrase);
 }
-$("#speak").onclick = speak;
+$("#speak").onclick = ()=>$("#voice").value.startsWith("live:") ? toggleLive() : speak();
 function seek(play) {
   const clip = chapter.rows[position.row][3];
   if (!clip || $("#voice").value !== "sync") return;
@@ -145,10 +202,14 @@ function media() {
   audio.removeAttribute("src");
   audio.load();
   const choice = $("#voice").value;
+  timeline=chapter.timings?.[choice];
+  const live=choice.startsWith("live:");
   const tts = choice.startsWith("tts:");
-  audio.hidden = tts || !choice;
-  $("#speak").hidden = !tts;
+  audio.hidden = live || tts || !choice;
+  $("#speak").hidden = !tts && !live;
   $("#status").textContent = "";
+  liveControls();
+  if(live)return;
   if (tts) {
     const lang = book.langs[+choice.split(":")[1]].split("-")[0];
     selectedVoice = synth.getVoices().find(v => v.localService && v.lang.split("-")[0]===lang);
@@ -156,15 +217,18 @@ function media() {
     if (!selectedVoice) $("#status").textContent = "No local voice for "+lang.toUpperCase();
   } else if (choice==="sync") seek(false);
   else if (choice) {
+    $("#status").textContent=timeline?.length ? (chapter.timingSource?.[choice]==="Whisper"?"Whisper · matched words":"Word timing") : "Chapter audio · no word timing";
     audio.src = chapter.audio[choice];
     audio.currentTime = position.time[choice] || 0;
   } else $("#status").textContent = "No narration available";
+  audio.playbackRate=Number($("#rate").value);
 }
 $("#voice").onchange = media;
 synth?.addEventListener("voiceschanged", () => {
   if ($("#voice")?.value.startsWith("tts:") && !speaking) media();
 });
 function render() {
+  clearWord();
   page.replaceChildren();
   $("main").classList.toggle("columns", $("#mode").value==="columns");
   chapter.rows.forEach((texts,i) => {
@@ -175,17 +239,31 @@ function render() {
       const p = document.createElement("p");
       p.dir = "auto";
       p.lang = lang;
-      for (const token of texts[side].split(/([\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*)/u)) {
-        if (!/\p{L}/u.test(token)) { p.append(token); continue; }
+      p.dataset.side=side;
+      for (const token of texts[side].split(/([\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*)/u)) {
+        if (!/[\p{L}\p{N}]/u.test(token)) { p.append(token); continue; }
         const span = document.createElement("span");
         span.className = "word";
         span.textContent = token;
-        span.onclick = () => { stop(); lookup(token,side); };
+        span.onclick = event => {
+          event.stopPropagation();
+          stop();
+          mark(i);
+          lookup(token,side);
+        };
         p.append(span);
       }
       group.append(p);
     });
-    group.onclick = () => { const play = !audio.paused; mark(i); seek(play); };
+    group.onclick = () => {
+      if(liveJob){stop();liveControls();}
+      const play = !audio.paused;
+      mark(i);
+      if (timeline?.length) {
+        const cue=timeline.find(t=>t[1]===i);
+        if(cue) audio.currentTime=cue[0];
+      } else seek(play);
+    };
     page.append(group);
   });
   mark(position.row,position.row>0);
@@ -205,8 +283,13 @@ function openChapter(i, restore=false) {
   voice.replaceChildren();
   if (chapter.rows[0][3]) voice.add(new Option("Synced audio","sync"));
   for (const lang in chapter.audio) voice.add(new Option(lang.toUpperCase()+" · Chapter audio",lang));
+  if(endpoint)book.langs.forEach((lang,i)=>{
+    if(lang.split("-")[0]==="en")voice.add(new Option("EN · Kokoro live","live:"+i));
+  });
   if (synth) book.langs.forEach((lang,index) => voice.add(new Option(lang.toUpperCase()+" · Local voice","tts:"+index)));
-  if ([...voice.options].some(o=>o.value===previous)) voice.value=previous;
+  if ([...voice.options].some(o=>o.value===previous) &&
+      !((previous.startsWith("tts:") || previous.startsWith("live:")) && Object.keys(chapter.audio).length)) voice.value=previous;
+  contents();
   scrollTo(0,0);
   render();
   media();
@@ -215,6 +298,7 @@ function openBook() {
   const key = $("#books").value;
   book = shelf.books[key];
   $("#files").hidden=true;
+  $("#workspace").hidden=false;
   $("main").hidden=$("footer").hidden=$("#home").hidden=$("#books").hidden=false;
   state.last=key;
   position = state.positions[key] ??= {chapter:0,row:0,time:{}};

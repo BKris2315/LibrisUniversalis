@@ -186,6 +186,7 @@ def attach(book, manifest, lang):
             ".flac",
         ):
             raise ValueError("Expected local chapter audio inside the manifest folder")
+        c.get("timings", {}).pop(lang, None)
         c["audio"][lang] = track.as_uri()
 
 
@@ -232,6 +233,9 @@ def publish(library, book=None, dictionaries=None):
         previous = shelf["books"].get(key)
         if previous:
             for current, old in zip(book["chapters"], previous["chapters"]):
+                for lang, times in old.get("timings", {}).items():
+                    if lang not in current["audio"]:
+                        current.setdefault("timings", {})[lang] = times
                 current["audio"] = {**old["audio"], **current["audio"]}
         shelf["books"][key] = book
         shelf["current"] = key
@@ -244,7 +248,7 @@ def publish(library, book=None, dictionaries=None):
     data.with_suffix(".tmp").write_text(payload, encoding="utf-8")
     data.with_suffix(".tmp").replace(data)
     html = (ASSETS / "index.html").read_text(encoding="utf-8")
-    for asset in ["reader.css", "reader.js", "files.js"]:
+    for asset in ["reader.css", "reader.js", "live.js", "files.js"]:
         html = html.replace("@" + asset, (ASSETS / asset).read_text(encoding="utf-8"))
     index = library / "index.html"
     index.write_text(

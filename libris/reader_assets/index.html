@@ -38,12 +38,18 @@
     <label>Look up in <input id="target" size="4" maxlength="12" value="es"></label>
   </details>
 </div>
+<div id="workspace" hidden>
+<aside>
+  <div class="railTitle">CONTENTS</div>
+  <div id="toc"></div>
+</aside>
 <main hidden>
   <nav>
     <button id="previous" aria-label="Previous chapter">←</button>
     <select id="chapters" aria-label="Chapter"></select>
     <button id="next" aria-label="Next chapter">→</button>
     <select id="mode" aria-label="Reading mode"></select>
+    <button id="focus">Focus</button>
     <button id="smaller">A−</button><button id="larger">A+</button>
   </nav>
   <div id="label"></div>
@@ -52,11 +58,15 @@
   <article></article>
   <div class="tools end"><button id="prevEnd">← Previous chapter</button><button id="nextEnd">Next chapter →</button></div>
 </main>
+</div>
 <footer hidden>
+  <progress id="progress" max="1" value="0" aria-label="Chapter progress"></progress>
   <button id="leave">Files</button>
   <select id="voice" aria-label="Narration"></select>
+  <select id="preset" aria-label="Kokoro voice" hidden></select>
   <button id="speak">Read aloud</button>
   <audio controls preload="metadata"></audio>
+  <select id="rate" aria-label="Reading speed"><option value="0.75">0.75×</option><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option></select>
   <span id="status" role="status"></span>
 </footer>
 <dialog>
@@ -67,5 +77,6 @@
 </dialog>
 <script type="application/json" id="data">@library</script>
 <script>@reader.js</script>
+<script>@live.js</script>
 <script>@files.js</script>
 </html>

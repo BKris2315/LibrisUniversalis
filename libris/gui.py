@@ -306,7 +306,11 @@ class Window(QWidget):
         path = Path(selected)
         try:
             index = prepare(path, self.source.currentData(), self.target.currentData())
-            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(index))):
+            from .live import reader_url
+
+            if not QDesktopServices.openUrl(
+                QUrl(reader_url(index, program=self.settings.value("speechPath", "")))
+            ):
                 raise RuntimeError(f"Open {index} in your browser.")
         except Exception as error:
             QMessageBox.warning(self, "Reader", str(error))

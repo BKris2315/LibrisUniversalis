@@ -10,6 +10,8 @@ The standalone reader opens a file list. Search by title, author or file name, s
 
 With Libris installed, run `libris-reader` or `python -m libris library`. This opens the desktop shelf in a separate Chrome, Edge or Chromium app window if one is available. The fallback opens the default browser. In a Linux bundle, use `./dist/LibrisReader` or `./dist/LibrisUniversalis/LibrisUniversalis library`.
 
+[Live English narration](reader.md#listen-as-you-read) uses a desktop Book2Speech installation. The standalone HTML and Android versions can play exported recordings with word timings without this service.
+
 To use the standalone edition without Python, open `LibrisReader.html` in a recent browser. The desktop kit includes `LibrisReader.cmd` for Windows and `LibrisReader` for Linux. Keep these launchers alongside the HTML file. They prefer the installed Libris program when available.
 
 **Add files** imports one or several unencrypted EPUBs, UTF-8 text files, Libris bilingual HTML editions or Libris ZIP exports. Expand **Import options** to set language codes for plain text and dictionary lookup. EPUB imports follow spine order and read text blocks. Complex layouts, illustrations, DRM and fixed-layout or scanned books are outside this importer. EPUB sections can differ from chapter headings. Use the [desktop library](reader.md) for additional formats and narrated EPUBs, then export a ZIP.

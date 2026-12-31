@@ -77,6 +77,7 @@ def main():
             parser.exit(1, f"{error}\n")
     elif command == "read":
         import webbrowser
+
         from .reader import prepare
 
         no_open = args.pop("no_open")
@@ -86,7 +87,9 @@ def main():
             parser.exit(1, f"Could not load reader — {error}\n")
         print(index)
         if not no_open:
-            webbrowser.open(index.as_uri())
+            from .live import reader_url
+
+            webbrowser.open(reader_url(index))
     elif command == "gui":
         from .gui import launch
 
