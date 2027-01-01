@@ -242,6 +242,11 @@ class FakeEngine:
         self.calls.append((text, voice, lang))
         return np.array([2.0, -2.0]), 8000
 
+    def read(self, texts, voice, lang):
+        self.calls.append((list(texts), voice, lang))
+        for _ in texts:
+            yield np.full(100, 0.5), 100
+
 
 class WorkerTests(VoiceCase):
     def setUp(self):
@@ -325,27 +330,18 @@ class WorkerTests(VoiceCase):
             def close(self):
                 pass
 
-        def speak(text, voice, lang, quick, gone):
-            self.engine.calls.append((text, voice, lang, quick))
-            return np.full(100, 0.5), 100
-
         request = dict(action="record", engine="omni", lang="hu")
         request |= {"source": str(source), "target": str(target)}
         self.listener.prepare.side_effect = RuntimeError("no network")
-        with (
-            modules(
-                src={},
-                src__audio={"ChapterWriter": Writer},
-                src__chaptering={"split_for_tts": lambda text, size, flexible: lines},
-            ),
-            patch.object(self.engine, "speak", speak),
+        with modules(
+            src={},
+            src__audio={"ChapterWriter": Writer},
+            src__chaptering={"split_for_tts": lambda text, size, flexible: lines},
         ):
             # Without a voice the first one serves.
             kind, path, messages = self.request(**request, voice="")
             self.assertEqual((kind, path), ("result", str(target)))
-            self.assertEqual(
-                self.engine.calls, [(text, "female", "hu", False) for text in lines]
-            )
+            self.assertEqual(self.engine.calls, [(lines, "female", "hu")])
             self.assertEqual(target.read_text(), "2.0 seconds")
             times = json.loads(target.with_suffix(".json").read_bytes())
             self.assertEqual([t[1:3] for t in times], [[0, 0], [0, 1], [1, 0]])

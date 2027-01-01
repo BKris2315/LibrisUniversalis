@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import unittest
+from concurrent.futures import Future
 from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -402,6 +403,7 @@ class FakeHiggs:
 
     def __init__(self):
         self.calls, self.hooks = [], []
+        self.said, self.most = [], 0
 
     register_forward_pre_hook = FakeModel.register_forward_pre_hook
 
@@ -413,6 +415,32 @@ class FakeHiggs:
             hook(self, ())
         self.calls.append((text, recording, words))
         return np.full(24000, 0.5)
+
+    def room(self, columns):
+        self.columns = columns
+        return 3
+
+    def run(self, following, width, columns=0):
+        """Finish the newest line first. A line stands for its codes."""
+        assert columns in (0, self.columns)
+        going = []
+        while True:
+            while len(going) < width and (line := following()):
+                going.append(line)
+            if not going:
+                return
+            self.most = max(self.most, len(going))
+            line = going.pop()
+            yield line, line
+
+    def sound(self, line):
+        """Return a second as loud as the place of the line in ``said``."""
+        self.said.append(line)
+        return np.full(24000, len(self.said) / 100)
+
+    def line(self, samples):
+        """Return the line that a sound belongs to."""
+        return self.said[round(samples.max() * 100) - 1]
 
 
 class HiggsTests(EngineCase):
@@ -453,6 +481,75 @@ class HiggsTests(EngineCase):
         with self.assertRaises(engines.Cancelled):
             self.speak(gone=lambda: True)
         self.assertEqual(self.model.hooks, [])
+
+    def read(self, texts, hear):
+        """Read in another thread, so that waiting forever is only a failure."""
+        engine, result = engines.HiggsVoice(), Future()
+        engine.__dict__["model"] = self.model
+        self.patch(engines.LISTENER, "hear", hear)
+
+        def work():
+            try:
+                result.set_result(list(engine.read(texts, "narrator", "hu")))
+            except Exception as exc:
+                result.set_exception(exc)
+
+        threading.Thread(target=work, daemon=True).start()
+        return result.result(10)
+
+    def test_chapter_is_read_in_order(self):
+        # What is heard in each take, and the seed of the one to keep.
+        heard = {
+            "az első": (["az első"], 1),
+            "a második": (["a má", "a második"], 2),
+            "a harmadik": (["a har", ""], 1),
+            "a negyedik": (["", "a neg"], 2),
+            "az ötödik": (["az ötödik"], 1),
+        }
+        tag = engines.HiggsVoice.TAGS["tense"]
+        self.ask.side_effect = lambda text, choices: (
+            "tense" if text == "a második" else "calm"
+        )
+
+        def hear(samples, rate, lang):
+            line = self.model.line(samples)
+            return heard[line.text.removeprefix(tag)][0][line.seed - 1]
+
+        kept = []
+        for samples, rate in self.read(list(heard), hear):
+            self.assertEqual((len(samples), rate), (24000, 24000))
+            line = self.model.line(samples)
+            kept.append((line.text, line.seed))
+        seeds = [seed for _, seed in heard.values()]
+        tagged = [tag + text if text == "a második" else text for text in heard]
+        self.assertEqual(kept, list(zip(tagged, seeds)))
+        self.assertEqual(self.model.most, 3)
+        # Only flawed takes are repeated, and only once.
+        self.assertCountEqual(
+            [(line.text, line.seed) for line in self.model.said],
+            [
+                (text, seed)
+                for text, (takes, _) in zip(tagged, heard.values())
+                for seed in range(1, len(takes) + 1)
+            ],
+        )
+        self.assertEqual(
+            {(line.recording, line.words) for line in self.model.said},
+            {("codes of 200", narrators.SAMPLES["hu"])},
+        )
+
+    def test_nothing_to_read(self):
+        self.assertEqual(self.read([], MagicMock()), [])
+
+    def test_failed_check_ends_the_chapter(self):
+        for count in (1, 5):
+            with (
+                self.subTest(count=count),
+                self.assertRaisesRegex(ValueError, "broken"),
+            ):
+                self.read(
+                    ["Szia."] * count, MagicMock(side_effect=ValueError("broken"))
+                )
 
     def test_graphics_card(self):
         self.patch(engines.HiggsVoice, "folder", lambda engine: "folder")
@@ -544,6 +641,17 @@ class SpeakTests(EngineCase):
         self.assertEqual(self.speak(halting, halting), (0.5, 2.4, 2))
         # While the listener waits, pauses are only shortened.
         self.assertEqual(self.speak(halting, halting, quick=True), (0.5, 2.4, 1))
+
+    def test_chapter_is_read_in_order(self):
+        engine = Reader(*(sound((2, level)) for level in (0.5, 0.25, 0.75)))
+        heard = ["aa" + self.TEXT, self.TEXT, self.TEXT]
+        self.patch(engines.LISTENER, "hear", MagicMock(side_effect=heard))
+        passages = engine.read([self.TEXT] * 2, "any", "hu")
+        self.assertEqual(
+            [(samples.max(), rate) for samples, rate in passages],
+            [(0.25, RATE), (0.75, RATE)],
+        )
+        self.assertEqual(engine.seeds, [1, 2, 1])
 
     def test_hurry(self):
         good, endless = sound((2, 0.25)), sound((9, 0.5))

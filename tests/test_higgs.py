@@ -1,5 +1,8 @@
 import unittest
+from contextlib import contextmanager
 from importlib.util import find_spec
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from libris import higgs
 
@@ -20,3 +23,165 @@ class DelayTests(unittest.TestCase):
                 + [higgs.END] * (higgs.BOOKS - 1 - book),
             )
         self.assertTrue(torch.equal(higgs.undelay(rows), codes))
+
+
+@unittest.skipUnless(
+    find_spec("torch") and find_spec("transformers"), "Requires Transformers"
+)
+class RunTests(unittest.TestCase):
+    """Speak with a tiny model that knows nothing."""
+
+    def setUp(self):
+        import torch
+        from transformers import Qwen3Config, Qwen3Model
+
+        self.addCleanup(torch.set_num_threads, torch.get_num_threads())
+        torch.set_num_threads(1)  # Faster for so small a model.
+        torch.manual_seed(0)
+        config = Qwen3Config(
+            vocab_size=300,
+            hidden_size=64,
+            intermediate_size=128,
+            num_hidden_layers=3,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            head_dim=16,
+        )
+        config._attn_implementation = "sdpa"
+        self.model = model = higgs.Higgs.__new__(higgs.Higgs)
+        model.device = "cpu"
+        # With 64 bits, rounding in larger batches cannot change a choice.
+        model.body = Qwen3Model(config).double().eval()
+        model.audio = torch.randn(higgs.BOOKS * higgs.ENTRIES, 64).double() * 0.3
+        model.audio[higgs.END] *= 6  # So that some lines end before their limit.
+        model.offsets = torch.arange(higgs.BOOKS) * higgs.ENTRIES
+        model.tokenizer = SimpleNamespace(
+            encode=lambda text, **_: SimpleNamespace(ids=[ord(c) % 300 for c in text])
+        )
+        voice = higgs.delay(torch.randint(0, 1024, (30, higgs.BOOKS)))
+        self.lines = [
+            higgs.Line("Szia! " * count, recording, "abc", seconds, seed)
+            for count, recording, seconds, seed in (
+                (1, voice, 2, 1),
+                (35, None, 4, 2),
+                (5, voice, 1, 3),
+                (1, voice, 2, 4),
+                (11, None, 3, 5),
+                (15, voice, 2, 6),
+                (2, None, 3, 7),
+            )
+        ]
+
+    def run_lines(self, width, columns=0):
+        """Return the codes of each line."""
+        waiting, codes = list(self.lines), {}
+        for line, found in self.model.run(
+            lambda: waiting.pop(0) if waiting else None, width, columns
+        ):
+            self.assertNotIn(line, codes)
+            codes[line] = found.tolist()
+        return [codes[line] for line in self.lines]
+
+    def check(self, width, expected, columns=0):
+        """Compare the codes, without the slow report on every number."""
+        codes = self.run_lines(width, columns)
+        same = [a == b for a, b in zip(codes, expected)]
+        self.assertEqual(same, [True] * len(self.lines))
+
+    @contextmanager
+    def run_out_of_memory(self, when, every):
+        """Fail in the middle of the model, and list the batch sizes then.
+
+        Args:
+            when: "start" or "step".
+            every: Fail at each of this many calls.
+        """
+        import torch
+
+        calls, failures = [], []
+
+        def fail(layer, args, options):
+            row = options["past_key_values"].row
+            size = len(args[0]) if row is None else row + 1
+            if failures:
+                self.assertLess(size, failures[-1])
+            if when == ("step" if row is None else "start"):
+                calls.append(size)
+                if len(calls) % every == 0 and (size > 1 or every == 1):
+                    failures.append(size)
+                    raise torch.cuda.OutOfMemoryError("test")
+
+        hook = self.model.body.layers[1].register_forward_pre_hook(
+            fail, with_kwargs=True
+        )
+        try:
+            yield failures
+        finally:
+            hook.remove()
+
+    def test_memory_holds_all_that_was_said(self):
+        import torch
+
+        model, lines = self.model, self.lines[:3]
+        memory = higgs.Memory(model.body.config, model.audio)
+        passages = [model.start(line, memory, i) for i, line in enumerate(lines)]
+        for _ in range(20):
+            for passage, row in zip(passages, model.choose(passages)):
+                passage.add(row, int(row[0]))
+            model.step(passages, memory)
+        for line, passage in zip(lines, passages):
+            prompt = model.prompt(line.text, line.recording, line.words)
+            said = model.frames(torch.stack(passage.rows))[None]
+            with torch.inference_mode():
+                whole = model.body(
+                    inputs_embeds=torch.cat([prompt, said], dim=1), use_cache=False
+                ).last_hidden_state[0, -1]
+            torch.testing.assert_close(passage.state, whole)
+
+    def test_neighbors_do_not_matter(self):
+        alone = self.run_lines(1)
+        limits = [line.seconds * higgs.FRAMES_PER_SECOND for line in self.lines]
+        early = [len(codes) < limit for codes, limit in zip(alone, limits)]
+        self.assertEqual(set(early), {True, False})
+        # The first and the fourth line differ only in their seeds.
+        self.assertNotEqual(alone[0], alone[3])
+        for width, columns in ((2, 0), (3, 0), (3, 150), (8, 0)):
+            with self.subTest(width=width, columns=columns):
+                self.check(width, alone, columns)
+
+    def test_fewer_lines_at_once_when_memory_runs_out(self):
+        alone = self.run_lines(1)
+        for when, every in (("step", 15), ("start", 3)):
+            with (
+                self.subTest(when=when),
+                self.run_out_of_memory(when, every) as failures,
+            ):
+                self.check(5, alone)
+                self.assertGreater(len(failures), 1)
+
+    def test_fewer_lines_at_once_than_room_was_guessed_for(self):
+        import torch
+
+        alone, reserve = self.run_lines(1), higgs.Memory.reserve
+
+        def limited(memory, rows, columns):
+            if rows > 2 and columns:
+                raise torch.cuda.OutOfMemoryError("test")
+            reserve(memory, rows, columns)
+
+        with patch.object(higgs.Memory, "reserve", limited):
+            for columns in (0, 150):
+                with self.subTest(columns=columns):
+                    self.check(3, alone, columns)
+
+    def test_too_little_memory_for_one_line(self):
+        import torch
+
+        for when, sizes in (("step", [3, 2, 1]), ("start", [1])):
+            with (
+                self.subTest(when=when),
+                self.run_out_of_memory(when, 1) as failures,
+            ):
+                with self.assertRaises(torch.cuda.OutOfMemoryError):
+                    self.run_lines(3)
+                self.assertEqual(failures, sizes)

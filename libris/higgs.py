@@ -8,7 +8,8 @@ eight for each frame of 40 ms. This file runs under the Book2Speech interpreter.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,7 @@ ENTRIES = 1026  # Codes in each book, with the two marks below.
 BEGIN, END = 1024, 1025
 TEXT = "tied.embedding.text_embedding.weight"
 AUDIO = "tied.embedding.modality_embeddings.0.embedding.weight"
+MOST = 8  # Passages at once. More would save little time for each.
 CODEC = "tied.embedding.modality_embeddings.0.model."
 # Settings of Boson's audio tokenizer that differ from those in Transformers.
 ACOUSTIC = {
@@ -70,11 +72,111 @@ def packed(weight: torch.Tensor) -> Any:
             self.steps, self.scale = steps, scale
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
-            full = self.steps.to(x.dtype) * self.scale.to(x.dtype)
-            return torch.nn.functional.linear(x, full)
+            # Scaling the result instead of the weights halves the time.
+            result = torch.nn.functional.linear(x, self.steps.to(x.dtype))
+            return result * self.scale
 
     scale = (weight.abs().amax(dim=1, keepdim=True).float() / 127).clamp(min=1e-12)
-    return Packed((weight / scale).round().to(torch.int8), scale)
+    return Packed((weight / scale).round().to(torch.int8), scale[:, 0])
+
+
+@dataclass(eq=False)
+class Line:
+    """A text to say and how to say it.
+
+    Attributes:
+        text: It may contain control tags.
+        recording: Codes of the voice to copy, from ``Higgs.encode``.
+        words: What is said in the recording.
+        seconds: Stop here if the model does not find the end.
+        seed: Other numbers give other takes.
+    """
+
+    text: str
+    recording: torch.Tensor | None = None
+    words: str = ""
+    seconds: float = 30
+    seed: int = 1
+
+
+@dataclass(eq=False)
+class Passage:
+    """A line that is being said."""
+
+    line: Line
+    length: int  # Columns that it fills in the memory.
+    state: torch.Tensor  # What the text model says about the next row.
+    chance: torch.Generator
+    rows: list[torch.Tensor] = field(default_factory=list)
+    ending: int | None = None  # The number of rows, once it is known.
+
+    def add(self, row: torch.Tensor, first: int) -> bool:
+        """Keep a row whose first code is known. Return whether it is the last."""
+        self.rows.append(row)
+        count = len(self.rows)
+        if self.ending is None and count > BOOKS and first == END:
+            self.ending = count + BOOKS - 2
+        limit = self.line.seconds * FRAMES_PER_SECOND + BOOKS
+        return count >= (limit if self.ending is None else min(limit, self.ending))
+
+
+class Memory:
+    """What the text model remembers of each passage, in a row for each.
+
+    The caches in Transformers need passages of the same length, and copy
+    everything at every step. Here a passage can end and another one can take its
+    row while the others go on.
+    """
+
+    STEP = 128  # Columns to add at a time.
+
+    def __init__(self, config: Any, like: torch.Tensor) -> None:
+        """Start empty, on the device and with the precision of a tensor."""
+        shape = (2, 0, config.num_key_value_heads, 0, config.head_dim)
+        self.layers = [like.new_empty(shape)] * config.num_hidden_layers
+        self.row: int | None = None  # The only row to fill, from its start.
+        self.columns = like  # Where each row goes on, if there is no such row.
+        self.longest = 0
+
+    def reserve(self, rows: int, columns: int) -> None:
+        """Make room, and keep what is there."""
+        columns = -(-columns // self.STEP) * self.STEP
+        for i, old in enumerate(self.layers):
+            if old.shape[1] < rows or old.shape[3] < columns:
+                width = max(columns, old.shape[3])
+                # Stray numbers could be infinite, which no mask can hide.
+                new = old.new_zeros(2, rows, old.shape[2], width, old.shape[4])
+                kept = min(rows, old.shape[1])
+                new[:, :kept, :, : old.shape[3]] = old[:, :kept]
+                self.layers[i] = new
+
+    def cut(self, rows: int) -> None:
+        """Give back the space of all but the first rows."""
+        for i in range(len(self.layers)):
+            device = self.layers[i].device
+            # The graphics card may have no space left for a second copy.
+            self.layers[i] = self.layers[i][:, :rows].cpu()
+            self.layers[i] = self.layers[i].to(device)
+
+    def move(self, source: int, target: int) -> None:
+        """Copy a row over another one."""
+        for layer in self.layers:
+            layer[:, target] = layer[:, source]
+
+    def update(
+        self, keys: torch.Tensor, values: torch.Tensor, layer: int, *_: object
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Add to a layer and return all of it, as Transformers asks for it."""
+        import torch
+
+        store, new = self.layers[layer], torch.stack((keys, values))
+        if self.row is not None:
+            store[:, self.row, :, : new.shape[3]] = new[:, 0]
+            return keys, values
+        rows = torch.arange(len(keys), device=keys.device)
+        store[:, rows, :, self.columns] = new[:, :, :, 0].transpose(0, 1)
+        known = store[:, : len(keys), :, : self.longest]
+        return known[0], known[1]
 
 
 class Higgs:
@@ -192,6 +294,176 @@ class Higgs:
             ]
         return torch.cat([*parts, read(f"<|text|>{text}<|audio|>")])[None]
 
+    def start(self, line: Line, memory: Memory, row: int) -> Passage:
+        """Read the prompt of a line into a row of the memory."""
+        import torch
+
+        with torch.inference_mode():
+            given = self.prompt(line.text, line.recording, line.words)
+            length = given.shape[1]
+            memory.reserve(row + 1, length + 1)
+            memory.row = row
+            state = self.body(
+                inputs_embeds=given,
+                attention_mask={"full_attention": None},
+                position_ids=torch.arange(length, device=self.device)[None],
+                past_key_values=memory,
+                use_cache=True,
+            )
+        chance = torch.Generator(self.device).manual_seed(line.seed)
+        return Passage(line, length, state.last_hidden_state[0, -1], chance)
+
+    def choose(self, passages: Sequence[Passage]) -> torch.Tensor:
+        """Draw the next row of codes for each passage."""
+        import torch
+
+        with torch.inference_mode():
+            scores = torch.stack([p.state for p in passages]) @ self.audio.T
+            # Boson recommends these settings for copied voices.
+            best = (scores.float().view(-1, BOOKS, ENTRIES) / 0.8).topk(50)
+            # Each passage has its own dice, so its neighbors do not matter.
+            picks = torch.stack(
+                [
+                    torch.multinomial(chances, 1, generator=p.chance)
+                    for p, chances in zip(passages, best.values.softmax(-1))
+                ]
+            )
+            rows = best.indices.gather(2, picks)[:, :, 0]
+            for p, row in zip(passages, rows):
+                row[len(p.rows) + 1 :] = BEGIN
+        return rows
+
+    def step(self, passages: Sequence[Passage], memory: Memory) -> None:
+        """Let the text model read the last row of each passage."""
+        import torch
+
+        with torch.inference_mode():
+            memory.longest = max(p.length for p in passages) + 1
+            memory.reserve(len(passages), memory.longest)
+            memory.row = None
+            memory.columns = torch.tensor(
+                [p.length for p in passages], device=self.device
+            )
+            mask = None
+            if len(passages) > 1:
+                columns = torch.arange(memory.longest, device=self.device)
+                mask = (columns <= memory.columns[:, None])[:, None, None]
+            states = self.body(
+                inputs_embeds=self.frames(torch.stack([p.rows[-1] for p in passages]))[
+                    :, None
+                ],
+                attention_mask={"full_attention": mask},
+                position_ids=memory.columns[:, None],
+                past_key_values=memory,
+                use_cache=True,
+            ).last_hidden_state[:, 0]
+        for p, state in zip(passages, states):
+            p.state = state
+            p.length += 1
+
+    def room(self, columns: int) -> int:
+        """Return how many passages of a length fit on the graphics card.
+
+        Args:
+            columns: Tokens of the prompt and frames of the speech together.
+        """
+        import torch
+
+        if not str(self.device).startswith("cuda"):
+            return 1
+        config = self.body.config
+        row = 2 * config.num_hidden_layers * config.num_key_value_heads
+        row *= config.head_dim * self.audio.element_size() * columns
+        free = torch.cuda.mem_get_info()[0]
+        free += torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+        # The audio tokenizer needs more than the steps of the text model.
+        spare = 0.5e9 if self.codec.device.type == "cpu" else 1.5e9
+        return max(1, min(MOST, int((free - spare) / row)))
+
+    def run(
+        self, following: Callable[[], Line | None], width: int, columns: int = 0
+    ) -> Iterator[tuple[Line, torch.Tensor]]:
+        """Say several lines at once, which takes hardly longer than one.
+
+        Args:
+            following: Returns the next line, or None if there is none for now.
+            width: How many lines to say at once. If the graphics card runs out of
+                memory, fewer are said at once from then on.
+            columns: What was given to ``room``. Memory that is taken at once does
+                not fall to pieces.
+
+        Yields:
+            Each line with its codes, as soon as it is finished.
+        """
+        import torch
+
+        while True:
+            memory = Memory(self.body.config, self.audio)
+            try:
+                with torch.inference_mode():
+                    memory.reserve(width, columns)
+                break
+            except torch.cuda.OutOfMemoryError:
+                if width == 1:
+                    raise
+                width -= 1
+        passages: list[Passage] = []
+        postponed: list[Line] = []
+        while True:
+            while len(passages) < width:
+                line = postponed.pop() if postponed else following()
+                if line is None:
+                    break
+                try:
+                    passages.append(self.start(line, memory, len(passages)))
+                except torch.cuda.OutOfMemoryError:
+                    if not passages:
+                        raise
+                    postponed.append(line)
+                    width = len(passages)
+                    with torch.inference_mode():
+                        memory.cut(width)
+            if not passages:
+                return
+            rows = self.choose(passages)
+            firsts = rows[:, 0].tolist()
+            over = [p.add(*row) for p, *row in zip(passages, rows, firsts)]
+            for i in reversed(range(len(passages))):
+                if over[i]:
+                    done, last = passages[i], passages.pop()
+                    if done is not last:
+                        passages[i] = last
+                        with torch.inference_mode():
+                            memory.move(len(passages), i)
+                    codes = undelay(torch.stack(done.rows)).clamp(max=BEGIN - 1)
+                    yield done.line, codes
+            while passages:
+                try:
+                    self.step(passages, memory)
+                    break
+                except torch.cuda.OutOfMemoryError:
+                    if len(passages) == 1:
+                        raise
+                # Say the newest one again later. Little of it is lost.
+                newest = min(passages, key=lambda p: len(p.rows))
+                postponed.append(newest.line)
+                i, last = passages.index(newest), passages.pop()
+                width = len(passages)
+                with torch.inference_mode():
+                    if newest is not last:
+                        passages[i] = last
+                        memory.move(width, i)
+                    memory.cut(width)
+                torch.cuda.empty_cache()
+
+    def sound(self, codes: torch.Tensor) -> np.ndarray:
+        """Return the samples for the codes of a passage."""
+        import torch
+
+        with torch.inference_mode():
+            sound = self.codec.decode(codes.T[None].to(self.codec.device)).audio_values
+        return sound.flatten().float().cpu().numpy()
+
     def generate(
         self,
         text: str,
@@ -200,40 +472,7 @@ class Higgs:
         seconds: float = 30,
         seed: int = 1,
     ) -> np.ndarray:
-        """Return the samples of a spoken text at 24 kHz.
-
-        Args:
-            text: What to say. It may contain control tags.
-            recording: Codes of the voice to copy, from ``encode``.
-            words: What is said in the recording.
-            seconds: Stop here if the model does not find the end.
-            seed: Other numbers give other takes.
-        """
-        import torch
-
-        chance = torch.Generator(self.device).manual_seed(seed)
-        rows: list[torch.Tensor] = []
-        ending = None
-        with torch.inference_mode():
-            given, past = self.prompt(text, recording, words), None
-            while len(rows) < seconds * FRAMES_PER_SECOND + BOOKS:
-                state = self.body(
-                    inputs_embeds=given, past_key_values=past, use_cache=True
-                )
-                past = state.past_key_values
-                scores = state.last_hidden_state[0, -1] @ self.audio.T
-                # Boson recommends these settings for copied voices.
-                best = (scores.float().view(BOOKS, ENTRIES) / 0.8).topk(50)
-                pick = torch.multinomial(best.values.softmax(-1), 1, generator=chance)
-                row = best.indices.gather(1, pick)[:, 0]
-                row[len(rows) + 1 :] = BEGIN
-                rows.append(row)
-                if ending is None:
-                    if len(rows) > BOOKS and row[0] == END:
-                        ending = len(rows) + BOOKS - 2
-                if ending is not None and len(rows) >= ending:
-                    break
-                given = self.frames(row[None])[None]
-            codes = undelay(torch.stack(rows)).clamp(max=BEGIN - 1)
-            sound = self.codec.decode(codes.T[None].to(self.codec.device)).audio_values
-        return sound.flatten().float().cpu().numpy()
+        """Return the samples of one spoken ``Line`` at 24 kHz."""
+        lines = [Line(text, recording, words, seconds, seed)]
+        ((_, codes),) = self.run(lambda: lines.pop() if lines else None, 1)
+        return self.sound(codes)

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator, Sequence
 
     import numpy as np
 
@@ -275,9 +275,9 @@ def record(
         report("The speech checker is not available. Recording without it…")
     voice = voice or next(iter(speaker.built_in()))
 
-    def say(text: str) -> tuple[np.ndarray, int, list[Mark]]:
-        samples, rate = speaker.speak(text, voice, lang, False, lambda: False)
-        return samples, rate, share_words(text, samples, rate)
+    def say(texts: Sequence[str]) -> Iterator[tuple[np.ndarray, int, list[Mark]]]:
+        for text, (samples, rate) in zip(texts, speaker.read(texts, voice, lang)):
+            yield samples, rate, share_words(text, samples, rate)
 
     lines = json.loads(Path(source).read_bytes())
     # Shorter passages than Kokoro's, so that the mood can change more often.

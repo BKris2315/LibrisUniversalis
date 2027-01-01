@@ -14,7 +14,9 @@ import re
 import shutil
 import sys
 import threading
-from collections.abc import Callable, Collection
+from collections import deque
+from collections.abc import Callable, Collection, Iterator, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -330,21 +332,35 @@ class Engine(Model):
         best: tuple[float, np.ndarray, int] | None = None
         for seed in range(1, self.TAKES + 1):
             samples, rate = self.take(text, voice, lang, quick, gone, mood, seed)
-            samples = takes.trim_start(samples, rate)
-            gaps = takes.stray_pauses(text, samples, rate)
-            seconds = len(samples) / rate
-            if quick:
-                score = takes.unlikely(text, seconds)
-            else:
-                silent = sum(end - start for start, end in gaps)
-                heard = LISTENER.hear(samples, rate, lang)
-                score = takes.flaws(text, seconds, silent, heard)
+            score, samples = self.judge(text, samples, rate, lang, quick)
             if best is None or score < best[0]:
-                best = score, takes.mend(samples, rate, gaps), rate
+                best = score, samples, rate
             if score < takes.GOOD:
                 break
         assert best is not None
         return best[1:]
+
+    def judge(
+        self, text: str, samples: np.ndarray, rate: int, lang: str, quick: bool
+    ) -> tuple[float, np.ndarray]:
+        """Rate a take as ``takes.flaws`` does, and mend it."""
+        samples = takes.trim_start(samples, rate)
+        gaps = takes.stray_pauses(text, samples, rate)
+        seconds = len(samples) / rate
+        if quick:
+            score = takes.unlikely(text, seconds)
+        else:
+            silent = sum(end - start for start, end in gaps)
+            heard = LISTENER.hear(samples, rate, lang)
+            score = takes.flaws(text, seconds, silent, heard)
+        return score, takes.mend(samples, rate, gaps)
+
+    def read(
+        self, texts: Sequence[str], voice: str, lang: str
+    ) -> Iterator[tuple[np.ndarray, int]]:
+        """Speak the passages of a chapter that nobody is waiting for, in order."""
+        for text in texts:
+            yield self.speak(text, voice, lang, False, lambda: False)
 
 
 def watch(module: Any, gone: Gone) -> Any:
@@ -779,19 +795,98 @@ class HiggsVoice(Engine):
         seed: int,
     ) -> tuple[np.ndarray, int]:
         """Return the samples and sampling rate of one attempt at a passage."""
-        codes, words = self.narrator(voice, lang, text, mood)
-        usual = max(1.0, spoken_length(text))
-        if tag := self.TAGS.get(mood):
-            # A tag colors the sentence that it stands before.
-            text = " ".join(tag + s.strip() for s in takes.sentences(text))
+        line = self.line(text, voice, lang, mood)
         hook = watch(self.model, gone)
         try:
-            samples = self.model.generate(
-                text, codes, words, seconds=2.5 * usual + 2, seed=seed
-            )
+            samples = self.model.generate(**line, seed=seed)
         finally:
             hook.remove()
         return samples, 24000
+
+    def line(self, text: str, voice: str, lang: str, mood: str) -> dict[str, Any]:
+        """Return what the model needs to know to say a passage."""
+        codes, words = self.narrator(voice, lang, text, mood)
+        seconds = 2.5 * max(1.0, spoken_length(text)) + 2
+        if tag := self.TAGS.get(mood):
+            # A tag colors the sentence that it stands before.
+            text = " ".join(tag + s.strip() for s in takes.sentences(text))
+        return dict(text=text, recording=codes, words=words, seconds=seconds)
+
+    def read(
+        self, texts: Sequence[str], voice: str, lang: str
+    ) -> Iterator[tuple[np.ndarray, int]]:
+        """Speak the passages of a chapter, several at once, in order.
+
+        The processor chooses the moods and checks the takes in the meantime, so
+        the graphics card never waits. A take with flaws is repeated among the
+        next passages.
+        """
+        if __package__:
+            from .higgs import Line
+        else:
+            from higgs import Line
+
+        if not texts:
+            return
+        model, tones = self.model, self.moods(voice)
+        words = [self.written(text, lang) for text in texts]
+        longest = max(words, key=len)
+        codes, said = self.narrator(voice, lang, longest, moods.CALM)
+        # A token holds two letters or more, and a second has 25 frames.
+        columns = len(codes) + (len(said) + len(longest)) // 2
+        columns += int(30 * spoken_length(longest))
+        width = model.room(columns)
+        waiting = deque((i, 1) for i in range(len(texts)))
+        speaking: dict[Line, tuple[int, int]] = {}
+        checks: dict[Future[tuple[float, np.ndarray]], tuple[int, int]] = {}
+        best: dict[int, tuple[float, np.ndarray]] = {}
+        ready: set[int] = set()
+        told = 0
+        director, critic = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
+        feelings = [director.submit(moods.choose, text, tones) for text in texts]
+
+        def following() -> Line | None:
+            settle()
+            if not waiting:
+                return None
+            i, seed = waiting.popleft()
+            line = Line(**self.line(words[i], voice, lang, feelings[i].result()))
+            line.seed = seed
+            speaking[line] = i, seed
+            return line
+
+        def check(i: int, codes: Any) -> tuple[float, np.ndarray]:
+            return self.judge(words[i], model.sound(codes), 24000, lang, False)
+
+        def settle() -> None:
+            for done in [c for c in checks if c.done()]:
+                i, seed = checks.pop(done)
+                score, samples = done.result()
+                if i not in best or score < best[i][0]:
+                    best[i] = score, samples
+                if score < takes.GOOD or seed == self.TAKES:
+                    ready.add(i)
+                else:
+                    waiting.appendleft((i, seed + 1))
+
+        def finished() -> Iterator[tuple[np.ndarray, int]]:
+            nonlocal told
+            settle()
+            while told in ready:
+                yield best.pop(told)[1], 24000
+                told += 1
+
+        try:
+            while waiting or checks:
+                for line, codes in model.run(following, width, columns):
+                    i, seed = speaking.pop(line)
+                    checks[critic.submit(check, i, codes)] = i, seed
+                    yield from finished()
+                wait(list(checks), return_when=FIRST_COMPLETED)
+                yield from finished()
+        finally:
+            for pool in (director, critic):
+                pool.shutdown(wait=False, cancel_futures=True)
 
     def release(self) -> None:
         """Unload the model."""

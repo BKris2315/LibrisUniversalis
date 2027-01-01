@@ -271,7 +271,7 @@ def speech(
 def render(
     lines: Sequence[str],
     target: Path,
-    say: Callable[[str], tuple[np.ndarray, int, list[Mark]]],
+    say: Callable[[Sequence[str]], Iterable[tuple[np.ndarray, int, list[Mark]]]],
     size: int,
     report: Callable[[str], object],
 ) -> None:
@@ -280,7 +280,7 @@ def render(
     Args:
         lines: The paragraphs or sentences of the chapter.
         target: The audio file. The word times go beside it.
-        say: Returns the samples, sampling rate and word times of a passage.
+        say: Returns the samples, sampling rate and word times of each passage.
         size: Usual length of a passage in characters.
         report: Receives a message before each passage.
     """
@@ -290,9 +290,10 @@ def render(
     spoken: list[Mark] = []
     chunks = split_for_tts(" ".join(lines), size, flexible=True)
     with closing(ChapterWriter()) as writer:
-        for i, chunk in enumerate(chunks):
-            report(f"chunk {i + 1} of {len(chunks)}")
-            data, rate, marks = say(chunk)
+        passages = iter(say(chunks))
+        for i in range(1, len(chunks) + 1):
+            report(f"chunk {i} of {len(chunks)}")
+            data, rate, marks = next(passages)
             start, end = writer.append(data, rate)
             spoken.extend(
                 (w, start + s, min(end, start + e))
@@ -314,9 +315,10 @@ def main(source: str, target: str, voice: str, code: str) -> None:
     torch.set_num_threads(min(4, torch.get_num_threads()))
     engine = KokoroEngine(voice=voice, lang_code=code)
 
-    def say(text: str) -> tuple[np.ndarray, int, list[Mark]]:
-        data, marks = speech(engine.pipeline, text, engine.voice, engine.speed)
-        return data, RATE, marks
+    def say(texts: Sequence[str]) -> Iterator[tuple[np.ndarray, int, list[Mark]]]:
+        for text in texts:
+            data, marks = speech(engine.pipeline, text, engine.voice, engine.speed)
+            yield data, RATE, marks
 
     lines = json.loads(Path(source).read_bytes())
     render(lines, Path(target), say, 450, lambda text: print(text, flush=True))
