@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import catalog, jobs, reader
+from . import catalog, jobs, narrators, reader
 from .jobs import Work
 from .live import VOICES
 from .models import LANGUAGES
@@ -269,9 +269,11 @@ class AudioPage(QWidget):
         self.list_voices()
 
     def list_voices(self) -> None:
-        """Offer the Kokoro voices for the narration language."""
+        """Offer the Kokoro voices for the language, or the saved narrators."""
         self.voice.clear()
-        if self.engine.currentData() != "omnivoice":
+        if self.engine.currentData() == "omnivoice":
+            self.voice.addItems(["@" + name for name in narrators.saved()])
+        else:
             self.voice.addItems(list(VOICES.get(self.side.currentData(), ())))
         self.voice.setCurrentIndex(-1)
         self.voice.clearEditText()

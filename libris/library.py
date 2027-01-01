@@ -30,6 +30,7 @@ from .page_audio import AudioPage
 from .page_books import BooksPage
 from .page_create import CreatePage
 from .page_find import FindPage
+from .page_narrators import NarratorsPage
 from .page_words import WordsPage
 from .typedefs import Book
 from .widgets import Task, button, choice, row
@@ -92,6 +93,7 @@ class Library(QWidget):
         self.create = CreatePage(self)
         self.find = FindPage(self)
         self.audio = AudioPage(self)
+        self.narrators = NarratorsPage(self)
         self.words = WordsPage(self)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -101,6 +103,7 @@ class Library(QWidget):
             (self.create, "New bilingual book"),
             (self.find, "Find books"),
             (self.audio, "Audio"),
+            (self.narrators, "Narrators"),
             (self.words, "Word meanings"),
         ):
             # Separate scroll areas keep a tall page from stretching the others.

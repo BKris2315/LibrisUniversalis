@@ -32,6 +32,9 @@ class SpeechCase(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.patch(live, "SPEECH", self.root / "speech")
+        voices = patch.dict(os.environ, BOOK2SPEECH_VOICES=str(self.root / "voices"))
+        voices.start()
+        self.addCleanup(voices.stop)
 
     def patch(self, target, name, value):
         patcher = patch.object(target, name, value)

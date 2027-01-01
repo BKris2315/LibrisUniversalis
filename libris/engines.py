@@ -22,6 +22,11 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import numpy as np
 
+if __package__:
+    from .narrators import language
+else:
+    from narrators import language
+
 # Designed OmniVoice narrators live here, so a voice stays the same person.
 NARRATORS = Path.home() / ".libris" / "narrators"
 # Voices saved in Book2Speech carry this mark before their name.
@@ -82,7 +87,10 @@ class Engine:
     def voices(self) -> dict[str, dict[str, str]]:
         """Return every voice by ID, with the narrators saved in Book2Speech."""
         saved = {
-            SAVED + name: {"label": name + " · saved", "lang": ""}
+            SAVED + name: {
+                "label": name + " · saved",
+                "lang": language(saved_clip(name)[0]),
+            }
             for name in saved_voices()
         }
         return {
@@ -288,6 +296,15 @@ class OmniVoice(Engine):
         """Return the narrators in use by voice, language and identity."""
         return {}
 
+    def design(
+        self, text: str, style: str, lang: str, speed: float = 1.0
+    ) -> tuple[np.ndarray, int]:
+        """Return a recording of a new person who matches a description."""
+        samples = self.model.generate(
+            text=text, instruct=style, language=lang, num_step=32, speed=speed
+        )[0]
+        return samples, self.model.sampling_rate
+
     def narrator(self, voice: str, lang: str, text: str) -> Any:
         """Return the voice prompt, and design a new narrator the first time."""
         import torch
@@ -311,10 +328,7 @@ class OmniVoice(Engine):
 
             # Without a sample sentence the first words of the passage serve.
             transcript = SAMPLES.get(lang) or text[:140].rpartition(" ")[0] or text
-            audio = self.model.generate(
-                text=transcript, instruct=voice, language=lang, num_step=32
-            )[0]
-            rate = self.model.sampling_rate
+            audio, rate = self.design(transcript, voice, lang)
         with torch.inference_mode():
             prompt = self.model.create_voice_clone_prompt(
                 ref_audio=(torch.as_tensor(audio), rate), ref_text=transcript
@@ -409,8 +423,15 @@ class Zonos(Engine):
         if voice.startswith(SAVED):
             from src.reference import VoiceReference
 
-            audio, rate = VoiceReference.from_path(*saved_clip(voice[1:])).decode()
-            return {"speaker_audio": audio, "speaker_sample_rate": rate}
+            clip, transcript = saved_clip(voice[1:])
+            audio, rate = VoiceReference.from_path(clip, transcript).decode()
+            speaker = {"speaker_audio": audio, "speaker_sample_rate": rate}
+            if language(clip) == lang:
+                # The model copies the sound of a voice but not its pace, which it
+                # takes in bytes of text per second.
+                pace = len(transcript.encode()) * rate / len(audio)
+                speaker["condition_values"] = {"speaking_rate": pace}
+            return speaker
         native = self.built_in()[voice]["lang"] == lang
         return {"voice": voice, "speaker_mode": "reference" if native else "embedding"}
 

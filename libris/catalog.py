@@ -19,7 +19,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from . import books, models, reader
+from . import books, models, narrators, reader
 from .core import Job
 from .live import VOICES, accent, default_voice, interpreter
 from .typedefs import Book, CatalogEntry, Chapter, Cue, Progress, Row
@@ -637,7 +637,8 @@ def generate(
         lang: Language to read aloud.
         program: Book2Speech command. Empty searches PATH.
         engine: ``timed`` for Kokoro with word times, ``kokoro`` or ``omnivoice``.
-        voice: Kokoro voice ID or OmniVoice style. Empty uses the default.
+        voice: Kokoro voice ID, OmniVoice style or ``@`` and the name of a saved
+            narrator. Empty uses the default.
         progress: Receives status messages.
         selected: Zero-based chapters to narrate. None means all.
     """
@@ -653,6 +654,11 @@ def generate(
     if engine == "kokoro" and lang != "en" and not voice:
         # Book2Speech would fall back to its English voice.
         voice = default_voice(lang)
+    clip = None
+    if engine == "omnivoice" and voice.startswith("@"):
+        clip = narrators.saved().get(voice[1:])
+        if not clip:
+            raise ValueError(f"There is no narrator called {voice[1:]}.")
     folder = reader.LIBRARY / "narration"
     folder.mkdir(parents=True, exist_ok=True)
     for i, c in enumerate(book["chapters"], 1):
@@ -674,9 +680,10 @@ def generate(
             )
             continue
         text = "\n\n".join(r[side] for r in c["rows"])
-        key = hashlib.sha256(
-            json.dumps([text, engine, lang, voice]).encode()
-        ).hexdigest()
+        parts = [text, engine, lang, voice]
+        if clip:
+            parts.append(clip.stat().st_mtime_ns)  # It may be recorded again.
+        key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
         output = folder / key
         output.mkdir(exist_ok=True)
         target = output / "chapter.wav"
@@ -702,6 +709,9 @@ def generate(
                 cmd.extend(["--lang-code", accent(lang, voice)])
                 if voice:
                     cmd.extend(["--voice", voice])
+            elif clip:
+                words = clip.with_suffix(".txt").read_text(encoding="utf-8")
+                cmd.extend(["--ref-audio", str(clip), f"--ref-text={words}"])
             elif voice:
                 cmd.extend(["--style", voice])
             with (output / "speech.log").open("w") as log:

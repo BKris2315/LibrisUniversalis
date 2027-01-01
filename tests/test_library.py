@@ -21,12 +21,15 @@ CSV = """Text#,Type,Issued,Title,Language,Authors,Subjects,LoCC,Bookshelves
 
 
 class LibraryCase(unittest.TestCase):
-    """Use a temporary shelf and refuse every download."""
+    """Use a temporary shelf and voice folder, and refuse every download."""
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        p = patch.dict(os.environ, BOOK2SPEECH_VOICES=str(self.root / "voices"))
+        p.start()
+        self.addCleanup(p.stop)
         for obj, key in [(catalog, "CACHE"), (reader, "LIBRARY")]:
             p = patch.object(obj, key, self.root)
             p.start()
@@ -255,8 +258,9 @@ class CatalogTests(LibraryCase):
             self.assertEqual((list(shelf["books"]), shelf["current"]), (left, current))
 
 
-@patch("libris.jobs.run", new=lambda job, progress, cancelled: job.execute(progress))
-class WindowTests(LibraryCase):
+class WindowCase(LibraryCase):
+    """Show the library window and run its jobs without worker processes."""
+
     def setUp(self):
         from PySide6.QtCore import QSettings
 
@@ -264,6 +268,11 @@ class WindowTests(LibraryCase):
         from libris.library import Library
 
         super().setUp()
+        p = patch.object(
+            jobs, "run", lambda job, progress, cancelled: job.execute(progress)
+        )
+        p.start()
+        self.addCleanup(p.stop)
         self.app = QApplication.instance() or QApplication([])
         self.settings = QSettings(
             str(self.root / "settings.ini"), QSettings.Format.IniFormat
@@ -289,6 +298,8 @@ class WindowTests(LibraryCase):
     def shown(self):
         return self.dialog.tabs.currentWidget().widget()
 
+
+class WindowTests(WindowCase):
     def test_search_and_use(self):
         dialog, find = self.dialog, self.dialog.find
         docs = [{"key": "/works/OL1W", "title": "Jekyll", "ebook_access": "public"}]
@@ -384,7 +395,7 @@ class WindowTests(LibraryCase):
         self.assertIs(self.window.library.window(), self.window)
         self.window.show_translator()
         self.assertEqual(self.window.pages.currentIndex(), 0)
-        for page in ("create", "find", "audio", "words", "home"):
+        for page in ("create", "find", "audio", "narrators", "words", "home"):
             self.dialog.show_page(getattr(self.dialog, page))
             self.assertIs(self.shown(), getattr(self.dialog, page))
 

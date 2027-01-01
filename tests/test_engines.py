@@ -220,6 +220,15 @@ class OmniVoiceTests(EngineCase):
         self.speak("@Ági")
         self.assertEqual(self.model.prompts[-1], (("second", 100), "Szöveg."))
 
+    def test_design(self):
+        audio, rate = self.engine.design("Mese.", "male, elderly", "hu", 0.85)
+        self.assertEqual((len(audio), rate), (100, 100))
+        call = self.model.calls[-1]
+        self.assertEqual(
+            [call[k] for k in ("text", "instruct", "language", "speed")],
+            ["Mese.", "male, elderly", "hu", 0.85],
+        )
+
 
 class ZonosTests(EngineCase):
     TEXT = "a" * 120
@@ -264,6 +273,27 @@ class ZonosTests(EngineCase):
                     (call["voice"], call["speaker_mode"], call["language"]),
                     (voice, mode, code),
                 )
+
+    def test_saved_narrator_sets_the_pace_in_its_own_language(self):
+        clip = self.root / "Ági.wav"
+        words = "Őszi szél."
+        clip.with_suffix(".txt").write_text(words, encoding="utf-8")
+        clip.with_suffix(".json").write_text(json.dumps({"lang": "hu", "text": words}))
+        # 12 bytes in 2 seconds. Two of the letters take two bytes each.
+        self.patch(engines, "saved_clip", lambda name: (clip, words))
+        decoded = SimpleNamespace(decode=lambda: (np.full(200, 0.5), 100))
+        reference = SimpleNamespace(from_path=lambda path, transcript: decoded)
+        usual = engines.spoken_length(self.TEXT)
+        with modules(src={}, src__reference={"VoiceReference": reference}):
+            for lang, pace in (("hu", {"speaking_rate": 6}), ("de", None)):
+                with self.subTest(lang=lang):
+                    (call,) = self.speak(usual, voice="@Ági", lang=lang)[0].calls
+                    self.assertEqual(
+                        (len(call["speaker_audio"]), call["speaker_sample_rate"]),
+                        (200, 100),
+                    )
+                    self.assertEqual(call.get("condition_values"), pace)
+                    self.assertNotIn("voice", call)
 
     def test_cancelling(self):
         with self.assertRaises(engines.Cancelled):
@@ -340,6 +370,12 @@ class WorkerTests(EngineCase):
         super().setUp()
         self.omni, self.zonos = FakeEngine("omni"), FakeEngine("zonos")
         self.patch(live, "ENGINES", {"omni": self.omni, "zonos": self.zonos})
+        clip = self.root / "Ági.wav"
+        clip.with_suffix(".txt").write_text("Szöveg.", encoding="utf-8")
+        clip.with_suffix(".json").write_text(
+            '{"lang": "hu", "text": "Szöveg."}', "utf-8"
+        )
+        self.patch(engines, "saved_clip", lambda name: (clip, "Szöveg."))
 
     def test_known_voices(self):
         for voice, lang, known in (
@@ -434,7 +470,10 @@ class WorkerTests(EngineCase):
             ("Zonos", ["de", "hu"], "1 GB"),
         )
         self.assertEqual((second["langs"], second["download"]), (None, ""))
-        self.assertEqual(list(second["voices"]), ["omni:any", "omni:@Ági"])
+        self.assertEqual(
+            {voice: info["lang"] for voice, info in second["voices"].items()},
+            {"omni:any": "", "omni:@Ági": "hu"},
+        )
         for engine in (self.omni, self.zonos):
             engine.installed = lambda: False
         self.assertEqual(live.offer(), "")

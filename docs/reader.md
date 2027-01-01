@@ -91,9 +91,9 @@ The narrator list shows only engines that are installed and speak the language. 
 
 **OmniVoice** designs a narrator the first time you use a voice in a language, and keeps it in `.libris/narrators` in your home folder so it stays the same person. Delete a file there to get a new narrator. It comes with the OmniVoice extra of Book2Speech.
 
-**Zonos3 Mini** needs Transformers 4.57 or later, which the OmniVoice extra includes. It has 27 voices in ten languages. In other languages, such as Hungarian, they speak with a foreign accent. On a processor it speaks about as fast as you listen, so expect short waits between passages. Install `zyphra-textnorm` for better reading of dates, currencies and units in English, German, Spanish, French, Italian, Portuguese, Chinese, Japanese and Korean. The model package runs Python code from its publisher, Zyphra. Libris loads one fixed version of it.
+**Zonos3 Mini** needs Transformers 4.57 or later, which the OmniVoice extra includes. It has 27 voices in ten languages. In other languages, such as Hungarian, they speak with a strong foreign accent. To avoid it, [design or copy a narrator](#make-your-own-narrator) in that language. On a processor it speaks about as fast as you listen, so expect short waits between passages. Install `zyphra-textnorm` for better reading of dates, currencies and units in English, German, Spanish, French, Italian, Portuguese, Chinese, Japanese and Korean. The model package runs Python code from its publisher, Zyphra. Libris loads one fixed version of it.
 
-Narrators saved in Book2Speech appear in both engines, marked **saved**.
+Your own narrators appear in both engines, marked **saved**. Those recorded in the language of the book come first.
 
 Kokoro voices:
 
@@ -118,13 +118,35 @@ Models and Kokoro voices download on first use and stay in the Hugging Face cach
 
 Kokoro audio with word times can also be generated in advance in the same languages. For an existing recording, select its book, language and chapters under **Audio**, then choose **Word timing**. Source installs need `python -m pip install ".[align]"`. The first run fetches a Whisper model. Matching uses the transcript and chapter text. Word highlights may skip unmatched words. Browser voices depend on the browser reporting word boundaries. Untimed audio needs alignment for word tracking.
 
+### Make your own narrator
+
+Open **Library → Narrators**. OmniVoice designs voices, and both OmniVoice and Zonos3 Mini can read with them. They need the same installation as [live reading](#listen-as-you-read).
+
+To design a voice:
+
+1. Select **Design** and choose the language, voice, age, pitch and pace. For an old storyteller, try **Man**, **Elderly**, **Very deep** and **Slow**.
+2. Select **Design three takes**. This takes about half a minute on a graphics card. The result differs each time, so repeat it until you like one.
+3. Play the takes, leave the best one selected, enter a name and select **Save**.
+
+To copy a voice:
+
+1. Select **Copy a recording** and choose a WAV, FLAC or MP3 file with 1 to 20 seconds of one clear voice. Use your own voice, or one whose owner has agreed.
+2. Choose its language and write down exactly what is said.
+3. Enter a name and select **Save**.
+
+Under **Your narrators**, **Hear it read** lets either engine read a sample. In the reader, choose the narrator under **Live voice**. Reopen the book if it was already open.
+
+Zonos3 Mini takes the sound and accent of a voice from the recording. It also takes the pace, if the book is in the language of the recording. OmniVoice stays closer to the original. Designed voices come from OmniVoice, whose model is licensed for non-commercial use only.
+
+Narrators are stored in the voice folder of Book2Speech, which shows them too: `~/.local/share/book2speech/voices` on Linux and `%APPDATA%\book2speech\voices` on Windows.
+
 ### Add audio to a book
 
 Open **Audio**, or choose **Add audio** under **My books**. Select the book, the language to read in and the chapters.
 
 - **Use a recording** searches [LibriVox](https://librivox.org/) by author or title. Recordings of the same text come first. **Download and add** shows the tracks next to the chapters. Set where the story starts on each side, since many recordings begin with an introduction. One track is needed for each chapter.
 - **From files…** adds audio that Book2Speech has already generated. Choose its manifest.
-- **Generate speech** reads the chapters with Kokoro or OmniVoice. Install [Book2Speech](https://github.com/BKris2315/book2speech) and the engine separately. Pick a voice from the list, enter an OmniVoice style or keep the default. A long book takes hours and much disk space. Finished chapters are saved as it progresses.
+- **Generate speech** reads the chapters with Kokoro or OmniVoice. Install [Book2Speech](https://github.com/BKris2315/book2speech) and the engine separately. Pick a voice from the list, enter an OmniVoice style or keep the default. For OmniVoice, the list holds [your narrators](#make-your-own-narrator). A long book takes hours and much disk space. Finished chapters are saved as it progresses.
 
 To record a new bilingual book straight away, tick **Also record … audiobook afterwards** before you create it.
 

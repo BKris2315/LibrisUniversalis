@@ -1,0 +1,543 @@
+import hashlib
+import inspect
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+
+from libris import catalog, narrators
+from tests.test_library import LibraryCase, WindowCase
+
+
+def frames(path):
+    """Return the samples of a WAV file."""
+    with wave.open(str(path), "rb") as f:
+        return np.frombuffer(f.readframes(f.getnframes()), "<i2").tolist()
+
+
+class VoiceCase(unittest.TestCase):
+    """Keep narrators in a temporary folder."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.voices = self.root / "voices"
+        p = patch.dict(os.environ, BOOK2SPEECH_VOICES=str(self.voices))
+        p.start()
+        self.addCleanup(p.stop)
+
+
+class FolderTests(unittest.TestCase):
+    def test_same_folder_as_book2speech(self):
+        for platform, env, expected in (
+            ("linux", {"BOOK2SPEECH_VOICES": "/v", "BOOK2SPEECH_DATA": "/d"}, "/v"),
+            ("win32", {"BOOK2SPEECH_DATA": "/d", "APPDATA": "/a"}, "/d/voices"),
+            ("win32", {"APPDATA": "/a"}, "/a/book2speech/voices"),
+            ("win32", {}, "/h/AppData/Roaming/book2speech/voices"),
+            ("darwin", {}, "/h/Library/Application Support/book2speech/voices"),
+            ("linux", {"XDG_DATA_HOME": "/x"}, "/x/book2speech/voices"),
+            ("linux", {}, "/h/.local/share/book2speech/voices"),
+        ):
+            with (
+                self.subTest(platform=platform, env=env),
+                patch.dict(os.environ, env, clear=True),
+                patch.object(Path, "home", return_value=Path("/h")),
+                patch.object(sys, "platform", platform),
+            ):
+                self.assertEqual(narrators.folder(), Path(expected))
+
+
+class KeepTests(VoiceCase):
+    def test_save_replace_and_remove(self):
+        self.assertEqual(narrators.saved(), {})
+        clip = self.root / "take.wav"
+        for name, sound in (("zoli", "a"), ("Dr. Ágh", "b"), ("Béla", "c")):
+            clip.write_text(sound)
+            narrators.save(name, clip, " Jó estét! \n", "hu")
+        (self.voices / "No words.wav").touch()
+        self.assertEqual(list(narrators.saved()), ["Béla", "Dr. Ágh", "zoli"])
+        saved = narrators.saved()["Dr. Ágh"]
+        self.assertEqual(saved.read_text(), "b")
+        self.assertEqual(
+            saved.with_suffix(".txt").read_text(encoding="utf-8"), "Jó estét!"
+        )
+        self.assertEqual(narrators.language(saved), "hu")
+
+        clip.write_text("new")
+        narrators.save("Dr. Ágh", clip, "Guten Abend!", "de")
+        self.assertEqual((saved.read_text(), narrators.language(saved)), ("new", "de"))
+        for _ in range(2):
+            narrators.remove("Dr. Ágh")
+        self.assertEqual(list(narrators.saved()), ["Béla", "zoli"])
+        self.assertEqual([p for p in self.voices.iterdir() if "Ágh" in p.name], [])
+
+    def test_unknown_language(self):
+        clip = self.root / "a.wav"
+        clip.with_suffix(".txt").write_text("Szia!")
+        self.assertEqual(narrators.language(clip), "")
+        for content in ("", "{", "[]", "{}", '{"lang": "hu"}', '{"text": "Szia!"}'):
+            clip.with_suffix(".json").write_text(content)
+            self.assertEqual(narrators.language(clip), "", content)
+
+    def test_narrator_replaced_by_book2speech(self):
+        clip = self.root / "take.wav"
+        clip.write_text("ours")
+        narrators.save("Ági", clip, "Jó estét!", "hu")
+        saved = narrators.saved()["Ági"]
+        # Book2Speech writes these two files and leaves the third as it is.
+        saved.write_text("theirs")
+        saved.with_suffix(".txt").write_text("Good evening!", encoding="utf-8")
+        self.assertEqual(narrators.language(saved), "")
+        self.assertEqual(list(narrators.saved()), ["Ági"])
+        narrators.save("Ági", clip, "Jó estét!", "hu")
+        self.assertEqual(narrators.language(saved), "hu")
+
+    def test_clean(self):
+        for name, expected in (
+            (" Szabó Gyula ", "Szabó Gyula"),
+            ("../a\\b:c*?\n", "abc"),
+            ("Dr. Ágh", "Dr. Ágh"),
+            ("...", ""),
+            # Windows drops a space at the end of a file name, and the audio page
+            # strips the name that it sends.
+            ("Anna .", "Anna"),
+            (". .", ""),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(narrators.clean(name), expected)
+
+
+class AskTests(VoiceCase):
+    """Run the real script under this Python, with a stand-in for Book2Speech."""
+
+    REFERENCE = """
+import os
+import numpy as np
+
+class VoiceReference:
+    @classmethod
+    def from_path(cls, path, transcript=""):
+        self = cls()
+        self.name = path.name
+        return self
+
+    def decode(self):
+        print("noise")
+        os.write(1, b"more noise\\n")
+        if self.name == "bad.mp3":
+            raise ValueError("Túl rövid…")
+        if self.name == "crash.mp3":
+            os._exit(1)
+        return np.array([0, 0.5]), 8000
+"""
+
+    def setUp(self):
+        super().setUp()
+        package = self.root / "src"
+        package.mkdir()
+        (package / "__init__.py").touch()
+        (package / "reference.py").write_text(self.REFERENCE, encoding="utf-8")
+        for p in (
+            patch.dict(os.environ, PYTHONPATH=str(self.root)),
+            patch("libris.live.interpreter", return_value=sys.executable),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def copy(self, name):
+        messages = []
+        request = {"action": "copy", "clip": name, "out": str(self.root)}
+        return narrators.ask("", request, messages.append), messages
+
+    def test_answer(self):
+        path, messages = self.copy("good.mp3")
+        self.assertEqual(frames(path), [0, 16383])
+        self.assertEqual(messages, ["Checking the recording…"])
+
+    def test_failures(self):
+        for name, message in (
+            ("bad.mp3", "^Túl rövid…$"),
+            ("crash.mp3", "stopped unexpectedly"),
+        ):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.copy(name)
+        with (
+            patch("libris.live.interpreter", return_value=None),
+            self.assertRaisesRegex(RuntimeError, "not found"),
+        ):
+            self.copy("good.mp3")
+
+    def test_engines_can_be_imported_by_the_script(self):
+        # An unknown engine ends the request before any model is loaded.
+        request = dict(engine="none", name="A", text="", lang="hu", out="")
+        with self.assertRaisesRegex(RuntimeError, "^'none'$"):
+            narrators.ask("", {"action": "hear", **request}, lambda text: None)
+
+
+class FakeEngine:
+    label = "Omni"
+
+    def __init__(self, downloading):
+        self.waits = ["1 GB left"] * 2
+        self.downloading = downloading
+        self.calls, self.ready = [], True
+        self.seconds = [1, 5, 20]
+
+    def installed(self):
+        return self.ready
+
+    @property
+    def model(self):
+        if self.waits:
+            raise self.downloading(self.waits.pop())
+        return "model"
+
+    def design(self, *args):
+        self.calls.append(args)
+        seconds = self.seconds[len(self.calls) - 1]
+        return np.full(round(seconds * 100), len(self.calls) / 10), 100
+
+    def speak(self, text, voice, lang, quick, gone):
+        self.calls.append((text, voice, lang))
+        return np.array([2.0, -2.0]), 8000
+
+
+class WorkerTests(VoiceCase):
+    def setUp(self):
+        super().setUp()
+        downloading = type("Downloading", (Exception,), {})
+        self.engine = FakeEngine(downloading)
+        engines, torch = ModuleType("engines"), ModuleType("torch")
+        engines.Downloading, engines.SAVED = downloading, "@"
+        engines.ENGINES = {"omni": self.engine}
+        torch.manual_seed = self.seed = MagicMock()
+        for p in (
+            patch.dict(sys.modules, engines=engines, torch=torch),
+            patch.object(narrators.time, "sleep"),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def request(self, **request):
+        """Return the answer, its kind and the messages before it."""
+        with patch.object(sys, "stdout", io.StringIO()) as out:
+            narrators.main({"out": str(self.root), **request})
+        lines = [json.loads(line)["narrator"] for line in out.getvalue().splitlines()]
+        kind, answer = lines.pop()
+        self.assertEqual({k for k, _ in lines} - {"progress"}, set())
+        return kind, answer, [text for _, text in lines]
+
+    def test_design(self):
+        kind, paths, messages = self.request(
+            action="design", style="male", speed=0.85, text="Mese.", lang="hu"
+        )
+        self.assertEqual(kind, "result")
+        # Each take is a different person in a file of its own.
+        self.assertEqual(
+            [frames(p) for p in paths], [[3276] * 100, [6553] * 500, [9830] * 2000]
+        )
+        self.assertEqual(self.engine.calls, [("Mese.", "male", "hu", 0.85)] * 3)
+        self.assertEqual(self.seed.call_count, 3)
+        self.assertEqual(messages.count("1 GB left"), 2)
+
+    def test_take_that_no_engine_would_accept(self):
+        for seconds in (25, 20.1, 0.9):
+            with self.subTest(seconds=seconds):
+                self.engine.calls, self.engine.seconds = [], [5, seconds]
+                kind, text, _ = self.request(
+                    action="design", style="male", speed=1, text="Mese.", lang="hu"
+                )
+                self.assertEqual(kind, "error")
+                self.assertIn("1 to 20 seconds", text)
+
+    def test_hear(self):
+        request = dict(action="hear", engine="omni", name="Ági", text="Szia.")
+        kind, path, _ = self.request(**request, lang="hu")
+        self.assertEqual((kind, frames(path)), ("result", [32767, -32767]))
+        self.assertEqual(self.engine.calls, [("Szia.", "@Ági", "hu")])
+        self.engine.ready = False
+        kind, text, _ = self.request(**request, lang="hu")
+        self.assertEqual(kind, "error")
+        self.assertIn("Omni is not installed", text)
+
+    def test_errors(self):
+        for error, message in (
+            (RuntimeError("CUDA Out of memory. Tried 2 GB"), "too little free memory"),
+            (ValueError("Broken"), "Broken"),
+            (KeyError(), "KeyError"),
+        ):
+            with (
+                self.subTest(error=error),
+                patch.object(self.engine, "speak", side_effect=error),
+            ):
+                kind, text, _ = self.request(
+                    action="hear", engine="omni", name="A", text="", lang="hu"
+                )
+                self.assertEqual(kind, "error")
+                self.assertIn(message, text)
+
+
+class AudiobookTests(LibraryCase):
+    def setUp(self):
+        super().setUp()
+        self.clip = self.root / "take.wav"
+        self.clip.write_text("first")
+        narrators.save("Ági", self.clip, "- Jó estét!", "hu")
+
+    def narrate(self, voice):
+        """Return the Book2Speech command, or None if the audio existed."""
+
+        def stub(cmd, **kwargs):
+            folder = Path(cmd[cmd.index("--output") + 1])
+            narrators.write(folder / "a.wav", np.zeros(9), 8000)
+            (folder / "manifest.json").write_text('{"chapters": [{"file": "a.wav"}]}')
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(catalog.subprocess, "run", side_effect=stub) as run:
+            catalog.generate(
+                self.book, "en", "book2speech", "omnivoice", voice, lambda m: None
+            )
+        return run.call_args.args[0] if run.called else None
+
+    def test_saved_narrator(self):
+        cmd = self.narrate("@Ági")
+        clip = narrators.saved()["Ági"]
+        self.assertEqual(cmd[cmd.index("--ref-audio") + 1], str(clip))
+        # Words that start with a dash must not look like an option.
+        self.assertIn("--ref-text=- Jó estét!", cmd)
+        self.assertNotIn("--style", cmd)
+        first = self.book["chapters"][0]["audio"]["en"]
+        self.assertIsNone(self.narrate("@Ági"))
+        narrators.save("Ági", self.clip, "Szia!", "hu")
+        os.utime(clip, (1, 1))
+        self.assertIn("--ref-text=Szia!", self.narrate("@Ági"))
+        self.assertNotEqual(self.book["chapters"][0]["audio"]["en"], first)
+        with self.assertRaisesRegex(ValueError, "no narrator called Nobody"):
+            self.narrate("@Nobody")
+
+    def test_other_voices_keep_their_audio(self):
+        for voice in ("", "male, elderly"):
+            cmd = self.narrate(voice)
+            self.assertEqual("--style" in cmd, bool(voice))
+            self.assertNotIn("--ref-audio", cmd)
+            # Changing this key would orphan the audiobooks that users have.
+            key = json.dumps(["Hello.", "omnivoice", "en", voice]).encode()
+            self.assertIn(
+                hashlib.sha256(key).hexdigest(),
+                self.book["chapters"][0]["audio"]["en"],
+            )
+
+
+class PageTests(WindowCase):
+    def setUp(self):
+        from libris.page_narrators import NarratorsPage
+
+        super().setUp()
+        self.page = self.dialog.narrators
+        self.addCleanup(lambda: self.page.scratch and self.page.scratch.cleanup())
+        self.requests, self.failure = [], None
+        for p in (
+            patch.object(narrators, "ask", self.answer),
+            patch.object(NarratorsPage, "play"),
+        ):
+            self.play = p.start()
+            self.addCleanup(p.stop)
+
+    def answer(self, program, request, progress):
+        """Stand in for the speech models and check the form of the request."""
+        arguments = dict(request)
+        action = arguments.pop("action")
+        inspect.signature(narrators.ACTIONS[action]).bind(progress, **arguments)
+        self.requests.append(request)
+        if self.failure:
+            raise RuntimeError(self.failure)
+        names = {"design": ["take1", "take2", "take3"]}.get(action, [action])
+        paths = [Path(request["out"]) / f"{name}.wav" for name in names]
+        for path in paths:
+            path.write_text(f"{path.stem} {len(self.requests)}")
+        return [str(p) for p in paths] if action == "design" else str(paths[0])
+
+    def language(self, code):
+        self.page.lang.setCurrentIndex(self.page.lang.findData(code))
+
+    def keep(self, name, lang, text="Words."):
+        clip = self.root / "clip.wav"
+        clip.write_text(name)
+        narrators.save(name, clip, text, lang)
+        if not lang:
+            (narrators.folder() / f"{name}.json").unlink()
+
+    def choose(self, path):
+        with patch(
+            "libris.page_narrators.QFileDialog.getOpenFileName",
+            return_value=(path, ""),
+        ):
+            self.page.choose()
+        self.wait()
+
+    def question(self, answer):
+        from PySide6.QtWidgets import QMessageBox
+
+        return patch(
+            "libris.page_narrators.QMessageBox.question",
+            return_value=QMessageBox.StandardButton[answer],
+        )
+
+    def test_design_and_save(self):
+        page, audio = self.page, self.dialog.audio
+        self.book["langs"] = ["hu"]
+        self.dialog.save(self.book)
+        self.language("hu")
+        for name, text in (
+            ("Voice", "Woman"),
+            ("Pitch", "Deep"),
+            ("Pace", "Slow"),
+        ):
+            page.style[name].setCurrentText(text)
+        page.text.setPlainText(" Jó estét! ")
+        page.name.setText("Ági")
+        page.create()
+        self.wait()
+        (request,) = self.requests
+        self.assertEqual(
+            [request[k] for k in ("action", "style", "text", "lang")],
+            ["design", "female, low pitch", "Jó estét!", "hu"],
+        )
+        self.assertLess(request["speed"], 1)
+        self.assertFalse(page.keep.isEnabled())
+        page.plays[2].click()
+        self.assertEqual(self.play.call_args.args[0].name, "take3.wav")
+        self.assertTrue(page.keep.isEnabled())
+        # The take keeps the words and language it was made with.
+        page.text.setPlainText("Something else")
+        self.language("de")
+        page.keep.click()
+        clip = narrators.saved()["Ági"]
+        self.assertEqual(clip.read_text(), "take3 1")
+        self.assertEqual(narrators.language(clip), "hu")
+        self.assertEqual(
+            clip.with_suffix(".txt").read_text(encoding="utf-8"), "Jó estét!"
+        )
+        self.assertEqual(page.list.currentItem().text(), "Ági\nHungarian")
+        self.assertEqual(audio.engine.currentData(), "omnivoice")
+        self.assertEqual(audio.voice.itemText(0), "@Ági")
+        self.assertEqual(audio.voice.currentText(), "")
+
+    def test_failed_design_leaves_nothing_to_save(self):
+        page = self.page
+        page.text.setPlainText("Hola.")
+        page.name.setText("Ana")
+        page.create()
+        self.wait()
+        page.plays[0].click()
+        self.assertTrue(page.keep.isEnabled())
+        self.failure = "No memory"
+        page.create()
+        self.wait()
+        self.assertEqual(self.dialog.status.text(), "No memory")
+        self.assertFalse(page.keep.isEnabled())
+        self.assertFalse(page.plays[0].isEnabled())
+        page.text.clear()
+        page.create()
+        self.assertEqual(len(self.requests), 2)
+        self.assertIn("Write one or two", self.dialog.status.text())
+
+    def test_sample_text(self):
+        page, samples = self.page, narrators.SAMPLES
+        self.language("hu")
+        self.assertEqual(page.text.toPlainText(), samples["hu"])
+        page.copy.click()
+        self.assertEqual(page.text.toPlainText(), "")
+        page.text.setPlainText("Spoken words")
+        self.language("de")
+        self.assertEqual(page.text.toPlainText(), "Spoken words")
+        page.design.click()
+        self.assertEqual(page.text.toPlainText(), samples["de"])
+        page.text.setPlainText("My own text")
+        self.language("fr")
+        self.assertEqual(page.text.toPlainText(), "My own text")
+        page.copy.click()
+        self.assertEqual(page.text.toPlainText(), "Spoken words")
+
+    def test_copy_a_recording(self):
+        page = self.page
+        page.copy.click()
+        self.language("hu")
+        page.name.setText("Apa")
+        self.choose("")
+        self.assertEqual(self.requests, [])
+        self.choose("/music/apa.mp3")
+        self.assertEqual(self.requests[0]["clip"], "/music/apa.mp3")
+        self.assertEqual(page.file.text(), "apa.mp3")
+        self.play.assert_called_once()
+        page.save()
+        self.assertIn("Write down the words", self.dialog.status.text())
+        self.assertEqual(narrators.saved(), {})
+        page.text.setPlainText("Szia, Apa vagyok.")
+        page.save()
+        clip = narrators.saved()["Apa"]
+        self.assertEqual((clip.read_text(), narrators.language(clip)), ("copy 1", "hu"))
+
+        # Another recording under the same name needs an answer first.
+        self.choose("/music/other.mp3")
+        page.name.setText("Apa")
+        for answer, content in (("No", "copy 1"), ("Yes", "copy 2")):
+            with self.question(answer) as question:
+                page.save()
+            question.assert_called_once()
+            self.assertEqual(clip.read_text(), content)
+
+        self.failure = "Too short"
+        page.name.setText("Apa")
+        self.choose("/music/short.mp3")
+        self.assertEqual(self.dialog.status.text(), "Too short")
+        self.assertFalse(page.keep.isEnabled())
+
+    def test_hear_a_narrator(self):
+        page = self.page
+        self.keep("Ági", "hu")
+        self.keep("Old", "", "Viejas palabras.")
+        page.engine.setCurrentIndex(page.engine.findData("zonos"))
+        for name, text, lang in (
+            ("Ági", narrators.SAMPLES["hu"], "hu"),
+            # Without a known language the primary one has to do.
+            ("Old", "Viejas palabras.", "es"),
+        ):
+            with self.subTest(name=name):
+                page.reload(name)
+                page.read()
+                self.wait()
+                request = self.requests[-1]
+                self.assertEqual(
+                    [request[k] for k in ("action", "engine", "name", "text", "lang")],
+                    ["hear", "zonos", name, text, lang],
+                )
+                self.assertEqual(self.play.call_args.args[0].name, "hear.wav")
+        self.assertIn("Language unknown", page.list.currentItem().text())
+        page.listen.click()
+        self.assertEqual(self.play.call_args.args[0], narrators.saved()["Old"])
+
+    def test_remove(self):
+        page = self.page
+        self.assertFalse(page.delete.isEnabled())
+        for name in ("A", "B"):
+            self.keep(name, "hu")
+        page.reload("B")
+        self.assertTrue(page.delete.isEnabled())
+        for answer, left in (("No", ["A", "B"]), ("Yes", ["A"]), ("Yes", [])):
+            with self.question(answer):
+                page.delete.click()
+            self.assertEqual(list(narrators.saved()), left)
+            self.assertEqual(page.list.count(), len(left))
+        for b in (page.listen, page.delete, page.hear):
+            self.assertFalse(b.isEnabled())
