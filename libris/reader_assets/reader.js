@@ -60,7 +60,9 @@ function lookup(word, side) {
   $("#meaningLabel").hidden=!target;
   const found=translations(word,lang,target,shelf.words);
   const lines=(found || []).map(([head,values])=>
-    (head===plainWord(word) ? "" : head+": ")+values.join(" · "));
+    (head===plainWord(word) ? "" : head+": ")+values.join(" · ").replaceAll(" · ≈ "," · "));
+  if (found?.some(([,values])=>values[0].startsWith("≈ ")))
+    lines.push("≈ Found through another language, so it may be wrong.");
   if (!found) lines.push("No "+languageName(lang)+" → "+(target ? languageName(target) : "other language")+
     " dictionary installed. Add one in Library → Word meanings.");
   else if (!found.length) lines.push("Not in the dictionary.");

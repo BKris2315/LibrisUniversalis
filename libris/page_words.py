@@ -127,7 +127,10 @@ class WordsPage(QWidget):
         if synonyms:
             text = "Synonyms from LibreOffice, for English only."
         else:
-            text = "Both directions from FreeDict, which does not cover every pair."
+            text = (
+                "Both directions from Wiktionary and FreeDict. Words that neither"
+                " lists are guessed through another language and marked ≈."
+            )
         self.hint.setText(
             text + " A file can be a FreeDict archive, a MyThes .dat or a JSON list."
         )
@@ -139,7 +142,7 @@ class WordsPage(QWidget):
         self.library.status.setText("Open a book again to see the change.")
 
     def download(self) -> None:
-        """Fetch both FreeDict directions or the English thesaurus."""
+        """Build both directions of a dictionary or fetch the English thesaurus."""
         key = self.key()
         if key.startswith("synonyms-"):
             fetch = Work(catalog.download, THESAURUS, catalog.CACHE / "en.dat")
@@ -158,7 +161,14 @@ class WordsPage(QWidget):
             "Word lists (*.json *.dat *.tar.xz *.tar.gz *.tar.bz2)",
         )[0]
         if path:
-            self.install(Work(jobs.words, Work(Path, path)), lambda words: {key: words})
+            if key.startswith("synonyms-"):
+                fetch = Work(jobs.words, Work(Path, path))
+                self.install(fetch, lambda words: {key: words})
+            else:
+                job = Work(
+                    jobs.dictionary_file, *key.split("-"), Path(path), report=True
+                )
+                self.install(job, lambda lists: lists)
 
     def install(
         self, job: Work, lists: Callable[[Any], dict[str, dict[str, list[str]]]]

@@ -179,8 +179,18 @@ Manage dictionaries under **Library → Word meanings**:
 
 - **Show meanings in** sets the language for all books. **The other language of the book** follows each book. The last choice counts, whether you make it here or in the reader.
 - **Installed** lists your dictionaries. **Remove** deletes the selected one.
-- **Add a dictionary** works for any two languages. **Download** fetches both directions from [FreeDict](https://freedict.org/), which does not cover every pair. To replace a small or old list, download it again. Set **To** to **Synonyms** for the English [LibreOffice MyThes data](https://github.com/LibreOffice/dictionaries/tree/master/en).
-- **Load file…** accepts FreeDict archives, MyThes `.dat` files and UTF-8 JSON files with word keys and string or list values, for example `{"door": ["puerta", "portal"]}`.
+- **Add a dictionary** works for any two languages. **Download** builds both directions from everything Libris knows about the pair, as described below. Set **To** to **Synonyms** for the English [LibreOffice MyThes data](https://github.com/LibreOffice/dictionaries/tree/master/en).
+- **Load file…** accepts FreeDict archives, MyThes `.dat` files and UTF-8 JSON files with word keys and string or list values, for example `{"door": ["puerta", "portal"]}`. A dictionary between two languages adds to what is known and works in both directions.
+
+Libris keeps a database of word meanings. Each row is a meaning and holds its words in every language, so it works in any direction. It is filled from three sources:
+
+- **Wiktionary** meanings for English, German, Spanish and Hungarian come with Libris and work offline.
+- **[FreeDict](https://freedict.org/)** dictionaries are added when you download a pair it covers. For a pair it does not cover, Libris fetches its dictionaries to and from English for any language that the Wiktionary meanings lack.
+- **Your files** are added when you load them.
+
+If no source translates a word, Libris looks for a way through a third language, for example from Hungarian to English to Spanish. It marks these guesses with **≈**. Treat them with care, because the word in the middle can have several meanings. In a test, the first guess was wrong for about a quarter of the words from Hungarian to Spanish and almost half from Hungarian to German. Stated translations always come first.
+
+The first download prepares the database, which takes about 15 seconds and 80 MB in the shelf folder. After that, a pair takes about half a minute. **Remove** takes a dictionary out of the reader but not out of the database.
 
 Open the book again to see changes made in the library.
 

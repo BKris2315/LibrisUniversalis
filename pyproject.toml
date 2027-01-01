@@ -42,7 +42,7 @@ libris-reader = "libris.portable:launch"
 packages = ["libris"]
 
 [tool.setuptools.package-data]
-libris = ["reader_assets/*"]
+libris = ["reader_assets/*", "data/*"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "D", "ANN"]

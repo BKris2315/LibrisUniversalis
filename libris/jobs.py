@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import multiprocessing
 import os
 import signal
 import subprocess
 from collections.abc import Callable, Iterable, Sequence
+from contextlib import closing
 from multiprocessing.connection import Connection
 from multiprocessing.context import SpawnProcess
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .typedefs import Book, Progress
+
+if TYPE_CHECKING:
+    from .meanings import Meanings
 
 
 class Work:
@@ -171,24 +176,96 @@ def words(fetch: Work) -> dict[str, list[str]]:
     return wordlist(fetch.execute(None))
 
 
+def word_database(progress: Progress) -> Meanings:
+    """Open the database of word meanings, and fill it the first time."""
+    from . import meanings, reader
+
+    reader.LIBRARY.mkdir(parents=True, exist_ok=True)
+    data = reader.LIBRARY / "library.json"
+    shelf = json.loads(data.read_text(encoding="utf-8")) if data.exists() else {}
+    database = meanings.Meanings(reader.LIBRARY / "meanings.sqlite")
+    if meanings.TABLE not in database.sources():
+        progress("Preparing word meanings, only once…")
+        # The lists installed before there was a database are plain dictionaries.
+        # Later ones come from the database and may hold guesses.
+        first = not any(x.startswith(meanings.EDITIONS) for x in database.sources())
+        for key, words in shelf.get("words", {}).items():
+            if first and not key.startswith("synonyms-"):
+                database.add_links("freedict-" + key, *key.split("-"), words)
+        database.add_meanings(meanings.TABLE, meanings.shipped())
+    return database
+
+
+def both_ways(
+    database: Meanings, first: str, second: str, progress: Progress
+) -> dict[str, dict[str, list[str]]]:
+    """Return the word lists between two languages, in both directions."""
+    lists = {}
+    for source, target in ((first, second), (second, first)):
+        progress(f"Combining {source.upper()} → {target.upper()}…")
+        lists[f"{source}-{target}"] = database.dictionary(source, target)
+    return lists
+
+
 def dictionaries(
     first: str, second: str, progress: Progress
 ) -> dict[str, dict[str, list[str]]]:
-    """Download the dictionaries between two languages, in both directions."""
+    """Build the dictionaries between two languages from all there is.
+
+    This works offline for the languages of the shipped meanings. FreeDict adds its
+    own dictionaries. If it has none for the pair, those with English help to guess,
+    unless the shipped meanings cover the language already.
+
+    Raises:
+        ValueError: If nothing connects the languages.
+    """
     from .catalog import freedict
+    from .meanings import LANGS
     from .reader import dictionary
 
-    result = {}
-    for source, target in ((first, second), (second, first)):
-        progress(f"Downloading {source.upper()} → {target.upper()}…")
-        try:
-            path = freedict(source, target)
-        except ValueError as e:
-            # One direction is enough, because lookup also searches backwards.
-            error = e
-            continue
-        progress(f"Reading {source.upper()} → {target.upper()}…")
-        result[f"{source}-{target}"] = dictionary(path)
-    if not result:
-        raise error
-    return result
+    problem = ""
+    with closing(word_database(progress)) as database:
+
+        def fetch(source: str, target: str) -> bool:
+            nonlocal problem
+            progress(f"Downloading {source.upper()} → {target.upper()}…")
+            try:
+                path = freedict(source, target)
+            except ValueError:  # There is none.
+                return False
+            except OSError as exc:
+                problem = f" FreeDict could not be reached: {exc}"
+                return False
+            progress(f"Reading {source.upper()} → {target.upper()}…")
+            name = f"freedict-{source}-{target}"
+            database.add_links(name, source, target, dictionary(path))
+            return True
+
+        direct = [fetch(first, second), fetch(second, first)]
+        if not any(direct):
+            for lang in {first, second} - set(LANGS):
+                for pair in ((lang, "en"), ("en", lang)):
+                    if "freedict-" + "-".join(pair) not in database.sources():
+                        fetch(*pair)
+        lists = both_ways(database, first, second, progress)
+    if not any(lists.values()):
+        raise ValueError(
+            "No dictionary connects these languages. Load one from a file." + problem
+        )
+    return lists
+
+
+def dictionary_file(
+    first: str, second: str, path: Path, progress: Progress
+) -> dict[str, dict[str, list[str]]]:
+    """Add a dictionary file to what is known between two languages."""
+    from .catalog import wordlist
+
+    progress(f"Reading {path.name}…")
+    words = wordlist(path)
+    if not words:
+        raise ValueError("No readable entries.")
+    with closing(word_database(progress)) as database:
+        name = f"file-{first}-{second}-{path.name}"
+        database.add_links(name, first, second, words)
+        return both_ways(database, first, second, progress)

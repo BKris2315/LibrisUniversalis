@@ -9,7 +9,7 @@ import wave
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from libris import catalog, jobs, live, reader
+from libris import catalog, jobs, live, meanings, reader
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -35,6 +35,10 @@ class LibraryCase(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         p = patch.object(catalog, "urlopen", side_effect=AssertionError("network"))
+        p.start()
+        self.addCleanup(p.stop)
+        # The real table has 265,000 rows.
+        p = patch.object(meanings, "shipped", return_value=[])
         p.start()
         self.addCleanup(p.stop)
         (self.root / "pg.csv").write_text(CSV, encoding="utf-8")
@@ -210,24 +214,35 @@ class CatalogTests(LibraryCase):
             )
 
     def test_dictionaries_in_both_directions(self):
-        def run(missing):
+        lists = {"en-hu": {"dog": ["kutya"]}, "hu-en": {"ház": ["house"]}}
+
+        def run(*available):
             def fetch(source, target):
-                if f"{source}-{target}" in missing:
+                if f"{source}-{target}" not in available:
                     raise ValueError(f"No {source}-{target}")
                 return Path(f"{source}-{target}")
 
             with (
+                patch.object(
+                    reader, "LIBRARY", self.root / "-".join(("x", *available))
+                ),
                 patch.object(catalog, "freedict", fetch),
-                patch.object(reader, "dictionary", lambda path: {path.name: ["x"]}),
+                patch.object(reader, "dictionary", lambda path: lists[path.name]),
             ):
                 return jobs.dictionaries("en", "hu", lambda text: None)
 
-        first, second = {"en-hu": {"en-hu": ["x"]}}, {"hu-en": {"hu-en": ["x"]}}
-        self.assertEqual(run([]), {**first, **second})
-        self.assertEqual(run(["hu-en"]), first)
-        self.assertEqual(run(["en-hu"]), second)
-        with self.assertRaisesRegex(ValueError, "No "):
-            run(["en-hu", "hu-en"])
+        # A list for one direction serves the other one too.
+        there, back = {"dog": ["kutya"]}, {"kutya": ["dog"]}
+        self.assertEqual(run("en-hu"), {"en-hu": there, "hu-en": back})
+        self.assertEqual(
+            run("en-hu", "hu-en"),
+            {
+                "en-hu": {**there, "house": ["ház"]},
+                "hu-en": {**back, "ház": ["house"]},
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "No dictionary"):
+            run()
 
     def test_primary_first(self):
         self.book["langs"] = ["en", "es"]
@@ -613,6 +628,20 @@ class WindowTests(WindowCase):
             self.wait()
         self.assertIn("English synonyms", names())
 
+        def load(path):
+            with patch(
+                "libris.page_words.QFileDialog.getOpenFileName",
+                return_value=(str(path), ""),
+            ):
+                words.load()
+            self.wait()
+            return json.loads((self.root / "library.json").read_bytes())["words"]
+
+        # Synonyms are no translations, so they stay out of the database.
+        thesaurus.write_text("UTF-8\nbook|1\n(noun)|tome\n", encoding="utf-8")
+        self.assertEqual(load(thesaurus)["synonyms-en"], {"book": ["tome"]})
+        self.assertFalse((self.root / "meanings.sqlite").exists())
+
         path = self.root / "own.json"
         words.target.setCurrentIndex(words.target.findData("hu"))
         for content, message in (
@@ -620,15 +649,11 @@ class WindowTests(WindowCase):
             ('{"Dog": "kutya"}', "Installed"),
         ):
             path.write_text(content, encoding="utf-8")
-            with patch(
-                "libris.page_words.QFileDialog.getOpenFileName",
-                return_value=(str(path), ""),
-            ):
-                words.load()
-            self.wait()
+            installed = load(path)
             self.assertIn(message, dialog.status.text())
-        shelf = json.loads((self.root / "library.json").read_bytes())
-        self.assertEqual(shelf["words"]["en-hu"], {"dog": ["kutya"]})
+        # A file for one direction installs both.
+        self.assertEqual(installed["en-hu"], {"dog": ["kutya"]})
+        self.assertEqual(installed["hu-en"], {"kutya": ["dog"]})
         words.lists.setCurrentRow(names().index("English → Hungarian"))
         for answer in ("No", "Yes"):
             with patch(
@@ -637,7 +662,7 @@ class WindowTests(WindowCase):
             ):
                 words.remove()
             self.assertEqual("en-hu" in dialog.installed, answer == "No")
-        self.assertEqual(len(names()), 3)
+        self.assertEqual(len(names()), 4)
 
     def test_meaning_choice(self):
         from libris.library import Library

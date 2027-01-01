@@ -231,8 +231,13 @@ function translations(word,lang,target,lists) {
   const direct=lists[lang+"-"+target], back=reversed(lists[target+"-"+lang]);
   if (!direct && !back) return null;
   const own=x=>direct && Object.hasOwn(direct,x) && Array.isArray(direct[x]) ? direct[x] : [];
-  return headwords(word,lang,x=>own(x).length || back?.has(x)).map(head=>
-    [head,own(head).length ? own(head) : back.get(head)]);
+  const guess=x=>own(x)[0]?.startsWith("≈ ");
+  // A guess for "pasos" must not hide the stated translations of "paso".
+  const exact=plainWord(word);
+  let heads=headwords(word,lang,x=>own(x).length ? !guess(x) : back?.has(x));
+  if (guess(exact)) heads.push(exact);
+  if (!heads.length) heads=headwords(word,lang,guess);
+  return heads.map(head=>[head,own(head).length ? own(head) : back.get(head)]);
 }
 function synonyms(word,lang,lists) {
   const list=lists["synonyms-"+lang];

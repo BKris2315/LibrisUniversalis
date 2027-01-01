@@ -250,6 +250,30 @@ class LookupTests(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertEqual(self.look(word, side), expected)
 
+    def test_guesses(self):
+        self.open(
+            {
+                "en-hu": {
+                    "house": ["ház"],
+                    "houses": ["≈ lakások"],
+                    "dog": ["≈ kutya", "≈ eb"],
+                    "cats": ["≈ cicák"],
+                },
+                "hu-en": {"macska": ["cat"]},
+            }
+        )
+        remark = "\n≈ Found through another language, so it may be wrong."
+        for word, expected in (
+            ("house", "ház"),
+            # What is stated for the base form comes before a guess for the form.
+            ("houses", "house: ház\n≈ lakások" + remark),
+            ("cats", "cat: macska\n≈ cicák" + remark),
+            ("dog", "≈ kutya · eb" + remark),
+            ("dogs", "dog: ≈ kutya · eb" + remark),
+        ):
+            with self.subTest(word=word):
+                self.assertEqual(self.look(word), expected)
+
     def test_without_dictionary(self):
         self.open({})
         for word in ("house", "constructor"):
