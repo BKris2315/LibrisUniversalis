@@ -30,6 +30,8 @@ if TYPE_CHECKING:
 PG = "https://www.gutenberg.org"
 LV = "https://librivox.org"
 CACHE = reader.LIBRARY / "sources"
+# Engines that record audiobooks as they read live, with their key there.
+ENGINES = {"omnivoice": "omni", "zonos": "zonos", "higgs": "higgs"}
 
 
 def request(url: str) -> Any:
@@ -621,6 +623,47 @@ def timed_chapter(
     chapter.setdefault("timings", {})[lang] = json.loads(cues.read_bytes())
 
 
+def spoken_chapter(
+    chapter: Chapter,
+    side: int,
+    lang: str,
+    engine: str,
+    voice: str,
+    program: str,
+    folder: Path,
+    progress: Progress,
+) -> None:
+    """Record a chapter with one of the engines for live reading."""
+    lines = [row[side] for row in chapter["rows"]]
+    parts: list[Any] = [lines, engine, lang, voice, "spoken-v1"]
+    if voice.startswith("@"):
+        clip = narrators.saved().get(voice[1:])
+        if not clip:
+            raise ValueError(f"There is no narrator called {voice[1:]}.")
+        # They may be recorded again.
+        clips = [clip, *narrators.recordings(voice[1:]).values()]
+        parts.append([p.stat().st_mtime_ns for p in clips])
+    key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+    output = folder / key
+    output.mkdir(exist_ok=True)
+    target = output / ("chapter.mp3" if shutil.which("ffmpeg") else "chapter.wav")
+    cues = target.with_suffix(".json")
+    if not target.is_file() or not cues.is_file():
+        source = output / "lines.json"
+        source.write_text(json.dumps(lines, ensure_ascii=False), encoding="utf-8")
+        request = {
+            "action": "record",
+            "engine": ENGINES[engine],
+            "voice": voice,
+            "lang": lang.split("-")[0],
+            "source": str(source),
+            "target": str(target),
+        }
+        narrators.ask(program, request, progress)
+    chapter["audio"][lang] = target.as_uri()
+    chapter.setdefault("timings", {})[lang] = json.loads(cues.read_bytes())
+
+
 def generate(
     book: Book,
     lang: str,
@@ -636,9 +679,11 @@ def generate(
         book: Shelf book, changed in place.
         lang: Language to read aloud.
         program: Book2Speech command. Empty searches PATH.
-        engine: ``timed`` for Kokoro with word times, ``kokoro`` or ``omnivoice``.
-        voice: Kokoro voice ID, OmniVoice style or ``@`` and the name of a saved
-            narrator. Empty uses the default.
+        engine: ``timed`` for Kokoro with word times, ``kokoro`` or a key of
+            ``ENGINES``.
+        voice: Kokoro voice ID, OmniVoice style, name of a voice that comes with
+            the engine, or ``@`` and the name of a saved narrator. Empty uses
+            the default.
         progress: Receives status messages.
         selected: Zero-based chapters to narrate. None means all.
     """
@@ -654,11 +699,6 @@ def generate(
     if engine == "kokoro" and lang != "en" and not voice:
         # Book2Speech would fall back to its English voice.
         voice = default_voice(lang)
-    clip = None
-    if engine == "omnivoice" and voice.startswith("@"):
-        clip = narrators.saved().get(voice[1:])
-        if not clip:
-            raise ValueError(f"There is no narrator called {voice[1:]}.")
     folder = reader.LIBRARY / "narration"
     folder.mkdir(parents=True, exist_ok=True)
     for i, c in enumerate(book["chapters"], 1):
@@ -679,10 +719,20 @@ def generate(
                 lambda msg: progress(f"Chapter {i} · {msg}"),
             )
             continue
+        if engine in ENGINES:
+            spoken_chapter(
+                c,
+                side,
+                lang,
+                engine,
+                voice,
+                program,
+                folder,
+                lambda msg, i=i: progress(f"Chapter {i} · {msg}"),
+            )
+            continue
         text = "\n\n".join(r[side] for r in c["rows"])
         parts = [text, engine, lang, voice]
-        if clip:
-            parts.append(clip.stat().st_mtime_ns)  # It may be recorded again.
         key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
         output = folder / key
         output.mkdir(exist_ok=True)
@@ -704,16 +754,11 @@ def generate(
                 "--flexible-chunks",
                 "--max-chars",
                 "450",
+                "--lang-code",
+                accent(lang, voice),
             ]
-            if engine == "kokoro":
-                cmd.extend(["--lang-code", accent(lang, voice)])
-                if voice:
-                    cmd.extend(["--voice", voice])
-            elif clip:
-                words = clip.with_suffix(".txt").read_text(encoding="utf-8")
-                cmd.extend(["--ref-audio", str(clip), f"--ref-text={words}"])
-            elif voice:
-                cmd.extend(["--style", voice])
+            if voice:
+                cmd.extend(["--voice", voice])
             with (output / "speech.log").open("w") as log:
                 run = subprocess.run(
                     cmd, check=False, stdout=log, stderr=subprocess.STDOUT

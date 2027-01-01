@@ -1,7 +1,7 @@
-"""OmniVoice and Zonos3 Mini as narrators for live reading.
+"""OmniVoice, Zonos3 Mini and Higgs TTS 3 as narrators for live reading.
 
 Like ``live.py`` this runs under the Book2Speech Python interpreter, which holds
-the packages. Both engines speak languages that Kokoro lacks, such as Hungarian.
+the packages. They speak languages that Kokoro lacks, such as Hungarian.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import re
 import shutil
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -23,9 +23,14 @@ if TYPE_CHECKING:
     import numpy as np
 
 if __package__:
-    from .narrators import language
+    from . import moods, takes
+    from .narrators import SAMPLES, language, recordings, write
+    from .takes import spoken_length
 else:
-    from narrators import language
+    import moods
+    import takes
+    from narrators import SAMPLES, language, recordings, write
+    from takes import spoken_length
 
 # Designed OmniVoice narrators live here, so a voice stays the same person.
 NARRATORS = Path.home() / ".libris" / "narrators"
@@ -60,43 +65,21 @@ def saved_clip(name: str) -> tuple[Path, str]:
     return voice_files(name)
 
 
-class Engine:
-    """One speech model with its voices, download and time on the graphics card."""
+class Model:
+    """A model from Hugging Face that is downloaded when it is first needed."""
 
-    key: str
     label: str
     repo: str
     revision: str | None = None
     size: str
-    # Languages the engine speaks. None stands for any.
-    languages: frozenset[str] | None = None
+    weights = "model.safetensors"
+    # Files to download. None stands for all.
+    files: list[str] | None = None
 
     def __init__(self) -> None:
-        """Prepare an engine without loading anything."""
+        """Prepare a model without loading anything."""
         self.fetching: threading.Thread | None = None
         self.failure = ""
-
-    def installed(self) -> bool:
-        """Tell whether the packages for this engine are present."""
-        raise NotImplementedError
-
-    def built_in(self) -> dict[str, dict[str, str]]:
-        """Return the label and native language of each voice by its name."""
-        raise NotImplementedError
-
-    def voices(self) -> dict[str, dict[str, str]]:
-        """Return every voice by ID, with the narrators saved in Book2Speech."""
-        saved = {
-            SAVED + name: {
-                "label": name + " · saved",
-                "lang": language(saved_clip(name)[0]),
-            }
-            for name in saved_voices()
-        }
-        return {
-            f"{self.key}:{name}": info
-            for name, info in {**self.built_in(), **saved}.items()
-        }
 
     def folder(self) -> str | None:
         """Find the downloaded model without using the network."""
@@ -118,16 +101,12 @@ class Engine:
                 )
             except Exception:  # Not in this cache.
                 continue
-            if (Path(path) / "model.safetensors").exists():
+            if (Path(path) / self.weights).exists():
                 return path
         return None
 
-    def suits(self) -> bool:
-        """Guess quickly whether this computer can run the engine."""
-        return True
-
     def check(self) -> None:
-        """Raise an error if this computer cannot run the engine."""
+        """Raise an error if this computer cannot run the model."""
 
     def model_folder(self) -> str:
         """Return the model folder, or start its download.
@@ -153,7 +132,8 @@ class Engine:
         from huggingface_hub import snapshot_download
 
         try:
-            snapshot_download(self.repo, revision=self.revision)
+            options = {"allow_patterns": self.files} if self.files else {}
+            snapshot_download(self.repo, revision=self.revision, **options)
             if not self.folder():
                 raise RuntimeError("The model file is missing.")
         except Exception as exc:
@@ -161,24 +141,207 @@ class Engine:
                 f"The {self.label} download stopped. Press Play to go on. {exc}"
             )
 
-    def identity(self, voice: str, lang: str) -> str:
-        """Return a text that changes whenever the voice would sound different."""
-        if voice.startswith(SAVED):
-            return str(saved_clip(voice[1:])[0].stat().st_mtime_ns)
-        return self.revision or ""
-
-    def speak(
-        self, text: str, voice: str, lang: str, quick: bool, gone: Gone
-    ) -> tuple[np.ndarray, int]:
-        """Return the samples and sampling rate of a spoken passage."""
-        raise NotImplementedError
-
     def loaded(self) -> bool:
         """Tell whether the model is in memory."""
         return "model" in self.__dict__
 
     def release(self) -> None:
         """Unload the model."""
+        self.__dict__.pop("model", None)
+
+
+class Listener(Model):
+    """Speech recognizers that write down what they hear, letter by letter.
+
+    Whisper would leave out a syllable that is said twice. These models have no
+    idea of the language and write it down. They run on the processor.
+    """
+
+    label = "the speech checker"
+    size = "1.3 GB"
+    weights = "pytorch_model.bin"
+    files = ["*.json", weights]
+    NAMES = {
+        "ar": "arabic",
+        "de": "german",
+        "el": "greek",
+        "en": "english",
+        "es": "spanish",
+        "fi": "finnish",
+        "fr": "french",
+        "hu": "hungarian",
+        "it": "italian",
+        "nl": "dutch",
+        "pl": "polish",
+        "pt": "portuguese",
+        "ru": "russian",
+    }
+
+    def __init__(self) -> None:
+        """Prepare a listener without loading anything."""
+        super().__init__()
+        self.lang = ""
+
+    def prepare(self, lang: str) -> bool:
+        """Load the recognizer for a language. Return whether there is one.
+
+        Raises:
+            Downloading: Until the download is complete.
+            RuntimeError: If the download failed.
+        """
+        if lang not in self.NAMES or not (
+            find_spec("transformers") and find_spec("torchaudio")
+        ):
+            return False
+        if self.lang != lang:
+            if self.fetching and self.fetching.is_alive():
+                raise Downloading(f"Downloading {self.label} · {self.size}, only once…")
+            self.release()
+            self.repo = f"jonatasgrosman/wav2vec2-large-xlsr-53-{self.NAMES[lang]}"
+            path = self.model_folder()
+            from transformers import Wav2Vec2CTCTokenizer, Wav2Vec2ForCTC
+
+            self.model = (
+                Wav2Vec2ForCTC.from_pretrained(path).eval(),
+                Wav2Vec2CTCTokenizer.from_pretrained(path),
+            )
+            self.lang = lang
+        return True
+
+    def hear(self, samples: np.ndarray, rate: int, lang: str) -> str | None:
+        """Return what is said, or None if nobody can tell at the moment.
+
+        The first call starts the download and does not wait for it.
+        """
+        try:
+            if not self.prepare(lang):
+                return None
+        except (Downloading, RuntimeError, OSError, ImportError):
+            return None
+        import torch
+        from torchaudio.functional import resample
+
+        audio = resample(torch.as_tensor(samples, dtype=torch.float32), rate, 16000)
+        audio = (audio - audio.mean()) / (audio.std() + 1e-7)
+        recognizer, tokenizer = self.model
+        with torch.inference_mode():
+            scores = recognizer(audio[None]).logits[0]
+        return tokenizer.decode(scores.argmax(-1))
+
+    def release(self) -> None:
+        """Unload the recognizer."""
+        super().release()
+        self.lang = ""
+
+
+LISTENER = Listener()
+
+
+class Engine(Model):
+    """One speech model with its voices and time on the graphics card."""
+
+    key: str
+    # Languages the engine speaks. None stands for any.
+    languages: frozenset[str] | None = None
+    # A passage is spoken again if the first take has flaws, and the better one
+    # is kept.
+    TAKES = 2
+
+    def installed(self) -> bool:
+        """Tell whether the packages for this engine are present."""
+        raise NotImplementedError
+
+    def built_in(self) -> dict[str, dict[str, str]]:
+        """Return the label and native language of each voice by its name."""
+        raise NotImplementedError
+
+    def voices(self) -> dict[str, dict[str, str]]:
+        """Return every voice by ID, with the narrators saved in Book2Speech."""
+        saved = {
+            SAVED + name: {
+                "label": name + " · saved",
+                "lang": language(saved_clip(name)[0]),
+            }
+            for name in saved_voices()
+        }
+        return {
+            f"{self.key}:{name}": info
+            for name, info in {**self.built_in(), **saved}.items()
+        }
+
+    def suits(self) -> bool:
+        """Guess quickly whether this computer can run the engine."""
+        return True
+
+    def identity(self, voice: str, lang: str) -> str:
+        """Return a text that changes whenever the voice would sound different."""
+        if voice.startswith(SAVED):
+            name = voice[1:]
+            clips = [saved_clip(name)[0], *recordings(name).values()]
+            return " ".join(str(clip.stat().st_mtime_ns) for clip in clips)
+        return self.revision or ""
+
+    def moods(self, voice: str) -> Collection[str]:
+        """Return the moods that a voice can speak in, besides calm."""
+        return recordings(voice[1:]) if voice.startswith(SAVED) else ()
+
+    def clip(self, voice: str, mood: str) -> tuple[Path, str]:
+        """Return the recording and transcript of a saved narrator in a mood."""
+        clip = recordings(voice[1:]).get(mood)
+        if clip:
+            return clip, clip.with_suffix(".txt").read_text(encoding="utf-8")
+        return saved_clip(voice[1:])
+
+    def written(self, text: str, lang: str) -> str:
+        """Return the text as the model should receive it."""
+        return spell_numbers(text, lang)
+
+    def take(
+        self,
+        text: str,
+        voice: str,
+        lang: str,
+        quick: bool,
+        gone: Gone,
+        mood: str,
+        seed: int,
+    ) -> tuple[np.ndarray, int]:
+        """Return the samples and sampling rate of one attempt at a passage."""
+        raise NotImplementedError
+
+    def speak(
+        self, text: str, voice: str, lang: str, quick: bool, gone: Gone
+    ) -> tuple[np.ndarray, int]:
+        """Return the samples and sampling rate of a spoken passage.
+
+        Args:
+            text: The passage.
+            voice: A name from ``voices`` without the engine.
+            lang: The language of the passage.
+            quick: Whether a listener is waiting. There is no time for checks
+                then, except for a take of an unlikely length.
+            gone: Tells whether the listener has left.
+        """
+        mood = moods.choose(text, self.moods(voice), quick)
+        text = self.written(text, lang)
+        best: tuple[float, np.ndarray, int] | None = None
+        for seed in range(1, self.TAKES + 1):
+            samples, rate = self.take(text, voice, lang, quick, gone, mood, seed)
+            samples = takes.trim_start(samples, rate)
+            gaps = takes.stray_pauses(text, samples, rate)
+            seconds = len(samples) / rate
+            if quick:
+                score = takes.unlikely(text, seconds)
+            else:
+                silent = sum(end - start for start, end in gaps)
+                heard = LISTENER.hear(samples, rate, lang)
+                score = takes.flaws(text, seconds, silent, heard)
+            if best is None or score < best[0]:
+                best = score, takes.mend(samples, rate, gaps), rate
+            if score < takes.GOOD:
+                break
+        assert best is not None
+        return best[1:]
 
 
 def watch(module: Any, gone: Gone) -> Any:
@@ -191,17 +354,15 @@ def watch(module: Any, gone: Gone) -> Any:
     return module.register_forward_pre_hook(step)
 
 
-def spoken_length(text: str) -> float:
-    """Estimate how many seconds a text takes to say.
-
-    Chinese, Japanese and Korean characters take longer than letters.
-    """
-    letters = sum(3 if c >= "\u2e80" else 1 for c in text if not c.isspace())
-    return letters / 12
-
-
 def spell_numbers(text: str, lang: str) -> str:
     """Write whole numbers as words, for models that were trained on words."""
+    if lang == "hu":
+        try:  # Book2Speech knows Hungarian endings, dates and ordinals.
+            from src.hungarian import spoken_numbers
+
+            text = spoken_numbers(text)
+        except ImportError:
+            pass
     try:
         from num2words import num2words
 
@@ -292,8 +453,8 @@ class OmniVoice(Engine):
         return load_model(path, None)
 
     @functools.cached_property
-    def prompts(self) -> dict[tuple[str, str, str], Any]:
-        """Return the narrators in use by voice, language and identity."""
+    def prompts(self) -> dict[tuple[str, ...], tuple[Any, takes.Pace]]:
+        """Return the narrators in use by voice, language, mood and identity."""
         return {}
 
     def design(
@@ -305,23 +466,31 @@ class OmniVoice(Engine):
         )[0]
         return samples, self.model.sampling_rate
 
-    def narrator(self, voice: str, lang: str, text: str) -> Any:
-        """Return the voice prompt, and design a new narrator the first time."""
+    def narrator(
+        self, voice: str, lang: str, text: str, mood: str = moods.CALM
+    ) -> tuple[Any, takes.Pace]:
+        """Return the voice prompt and its pace. Design a new narrator if needed."""
         import torch
         from omnivoice.models.omnivoice import VoiceClonePrompt
 
         # A narrator that was recorded again or deleted has a new identity.
-        key = (voice, lang, self.identity(voice, lang))
+        key = (voice, lang, mood, self.identity(voice, lang))
         if key in self.prompts:
             return self.prompts[key]
         path = self.narrator_file(voice, lang)
         if voice.startswith(SAVED):
             from src.reference import VoiceReference
 
-            clip, transcript = saved_clip(voice[1:])
+            clip, transcript = self.clip(voice, mood)
             audio, rate = VoiceReference.from_path(clip, transcript).decode()
         elif path.exists():
-            self.prompts[key] = VoiceClonePrompt.load(str(path))
+            prompt = VoiceClonePrompt.load(str(path))
+            codec = self.model.audio_tokenizer
+            with torch.inference_mode():
+                codes = prompt.ref_audio_tokens.to(codec.device)
+                audio = codec.decode(codes[None]).audio_values.flatten().cpu().numpy()
+            pace = takes.pace(prompt.ref_text, audio, self.model.sampling_rate)
+            self.prompts[key] = prompt, pace
             return self.prompts[key]
         else:
             from src.omni import SAMPLES
@@ -338,23 +507,35 @@ class OmniVoice(Engine):
             temp = path.with_suffix(".tmp")
             prompt.save(str(temp))
             temp.replace(path)
-            key = (voice, lang, self.identity(voice, lang))
-        self.prompts[key] = prompt
-        return prompt
+            key = (voice, lang, mood, self.identity(voice, lang))
+        self.prompts[key] = prompt, takes.pace(transcript, audio, rate)
+        return self.prompts[key]
 
-    def speak(
-        self, text: str, voice: str, lang: str, quick: bool, gone: Gone
+    def written(self, text: str, lang: str) -> str:
+        """Return the text with numbers as words, unless the model reads digits."""
+        return text if lang in ("en", "zh") else spell_numbers(text, lang)
+
+    def take(
+        self,
+        text: str,
+        voice: str,
+        lang: str,
+        quick: bool,
+        gone: Gone,
+        mood: str,
+        seed: int,
     ) -> tuple[np.ndarray, int]:
-        """Return the samples and sampling rate of a spoken passage."""
-        if lang not in ("en", "zh"):  # It misreads digits in other languages.
-            text = spell_numbers(text, lang)
-        hook = watch(self.model, gone)
+        """Return the samples and sampling rate of one attempt at a passage."""
+        model = self.model
+        prompt, pace = self.narrator(voice, lang, text, mood)
+        hook = watch(model, gone)
         try:
-            audio = self.model.generate(
+            audio = model.generate(
                 text=text,
-                voice_clone_prompt=self.narrator(voice, lang, text),
+                voice_clone_prompt=prompt,
                 language=lang,
                 num_step=self.QUICK_STEPS if quick else self.STEPS,
+                speed=pace.speed(text),
             )[0]
         finally:
             hook.remove()
@@ -414,7 +595,7 @@ class Zonos(Engine):
         model = AutoModel.from_pretrained(path, trust_remote_code=True, dtype=dtype)
         return model.to("cuda" if fast else "cpu").eval()
 
-    def speaker(self, voice: str, lang: str) -> dict[str, Any]:
+    def speaker(self, voice: str, lang: str, mood: str = moods.CALM) -> dict[str, Any]:
         """Return the arguments that select a voice.
 
         A voice copied from a recording in another language often turns the text
@@ -423,7 +604,7 @@ class Zonos(Engine):
         if voice.startswith(SAVED):
             from src.reference import VoiceReference
 
-            clip, transcript = saved_clip(voice[1:])
+            clip, transcript = self.clip(voice, mood)
             audio, rate = VoiceReference.from_path(clip, transcript).decode()
             speaker = {"speaker_audio": audio, "speaker_sample_rate": rate}
             if language(clip) == lang:
@@ -435,42 +616,186 @@ class Zonos(Engine):
         native = self.built_in()[voice]["lang"] == lang
         return {"voice": voice, "speaker_mode": "reference" if native else "embedding"}
 
-    def speak(
-        self, text: str, voice: str, lang: str, quick: bool, gone: Gone
-    ) -> tuple[np.ndarray, int]:
-        """Return the samples and sampling rate of a spoken passage.
+    def written(self, text: str, lang: str) -> str:
+        """Return the text with numbers as words, unless the model does that."""
+        if lang in self.NORMALIZED and find_spec("zyphra_textnorm"):
+            return text
+        return spell_numbers(text, lang)
 
-        Now and then the model skips text or does not find the end. A take of
-        an unlikely length is spoken again, and the more likely one is kept.
+    def take(
+        self,
+        text: str,
+        voice: str,
+        lang: str,
+        quick: bool,
+        gone: Gone,
+        mood: str,
+        seed: int,
+    ) -> tuple[np.ndarray, int]:
+        """Return the samples and sampling rate of one attempt at a passage.
+
+        Now and then the model skips text or does not find the end.
         """
-        model = self.model
-        speaker = self.speaker(voice, lang)
-        if lang not in self.NORMALIZED or not find_spec("zyphra_textnorm"):
-            text = spell_numbers(text, lang)
         usual = max(1.0, spoken_length(text))
-        takes = []
-        hook = watch(model.lm, gone)
+        hook = watch(self.model.lm, gone)
         try:
-            for seed in (1, 2):
-                take = model.generate(
-                    text,
-                    language=self.CODES.get(lang, lang),
-                    seed=seed,
-                    max_new_frames=int(15 * (2.5 * usual + 2)),
-                    **speaker,
-                )
-                audio = take.waveform.numpy()
-                ratio = max(len(audio) / take.sampling_rate, 0.01) / usual
-                takes.append((max(ratio, 1 / ratio), seed, audio))
-                if 0.5 < ratio < 2:
-                    break
+            take = self.model.generate(
+                text,
+                language=self.CODES.get(lang, lang),
+                seed=seed,
+                max_new_frames=int(15 * (2.5 * usual + 2)),
+                **self.speaker(voice, lang, mood),
+            )
         finally:
             hook.remove()
-        return min(takes)[2], take.sampling_rate
+        return take.waveform.numpy(), take.sampling_rate
+
+
+class HiggsVoice(Engine):
+    """Higgs TTS 3, which follows control tags for emotion and delivery."""
+
+    key = "higgs"
+    label = "Higgs TTS 3"
+    repo = "bosonai/higgs-tts-3-4b"
+    revision = "239f63fb7b02b1aa085f98d9efae5e35cc5523e8"
+    size = "9.3 GB"
+    # The model knows about a hundred languages. These are the ones in Libris.
+    languages = frozenset(
+        "en es fr de hu it pt nl pl ru uk zh ja ko ar hi tr sv cs ro el fi".split()
+    )
+    # Gigabytes on the card that the model needs, and below which it is loaded in
+    # 8 bits. Cards sold with 6 and 12 GB have a little more than these.
+    LEAST, FULL = 5.5, 11.5
+    TAGS = {
+        "cheerful": "<|emotion:amusement|>",
+        "sad": "<|emotion:sadness|>",
+        "tense": "<|emotion:fear|>",
+        "angry": "<|emotion:anger|>",
+        "dialogue": "<|prosody:expressive_high|>",
+    }
+
+    def installed(self) -> bool:
+        """Tell whether Transformers is recent enough to know the audio codes."""
+        try:
+            version = importlib.metadata.version("transformers")
+        except importlib.metadata.PackageNotFoundError:
+            return False
+        numbers = [int(n) for n in re.findall(r"\d+", version)[:2]]
+        return numbers >= [5, 3] and bool(
+            find_spec("torch") and find_spec("torchaudio")
+        )
+
+    def built_in(self) -> dict[str, dict[str, str]]:
+        """Return the voice that the model invents."""
+        return {"narrator": {"label": "Invented narrator", "lang": ""}}
+
+    def suits(self) -> bool:
+        """Look for an NVIDIA driver, since loading PyTorch would take seconds."""
+        return shutil.which("nvidia-smi") is not None
+
+    def memory(self) -> float:
+        """Return the gigabytes of memory on the graphics card."""
+        import torch
+
+        if not torch.cuda.is_available():
+            return 0.0
+        return torch.cuda.get_device_properties(0).total_memory / 1e9
+
+    def check(self) -> None:
+        """Require a graphics card that holds the model in 8 bits."""
+        if self.memory() < self.LEAST:
+            raise RuntimeError(
+                "Higgs TTS 3 needs an NVIDIA graphics card with 6 GB, better 12 GB."
+                " Choose another voice."
+            )
+
+    @functools.cached_property
+    def model(self) -> Any:
+        """Load the model, in 8 bits on a card with less than 12 GB."""
+        self.check()
+        path = self.model_folder()
+        if __package__:
+            from .higgs import Higgs
+        else:
+            from higgs import Higgs
+
+        return Higgs(path, "cuda", small=self.memory() < self.FULL)
+
+    @functools.cached_property
+    def prompts(self) -> dict[tuple[str, ...], tuple[Any, str]]:
+        """Return the narrators in use by voice, language, mood and identity."""
+        return {}
+
+    def moods(self, voice: str) -> Collection[str]:
+        """Return the moods that a voice can speak in, besides calm."""
+        return self.TAGS
+
+    def narrator_file(self, lang: str) -> Path:
+        """Return where the invented narrator is kept."""
+        return NARRATORS / f"higgs-{lang}.wav"
+
+    def identity(self, voice: str, lang: str) -> str:
+        """Return a text that changes whenever the voice would sound different."""
+        if voice.startswith(SAVED):
+            return super().identity(voice, lang)
+        path = self.narrator_file(lang)
+        return str(path.stat().st_mtime_ns) if path.exists() else ""
+
+    def narrator(self, voice: str, lang: str, text: str, mood: str) -> tuple[Any, str]:
+        """Return the codes and words of a recording of the voice."""
+        from src.reference import VoiceReference
+
+        if voice.startswith(SAVED):
+            clip, words = self.clip(voice, mood)
+        else:
+            clip, mood = self.narrator_file(lang), moods.CALM
+            if not clip.exists():
+                # Without a sample sentence the first words of the passage serve.
+                words = SAMPLES.get(lang) or text[:140].rpartition(" ")[0] or text
+                samples = self.model.generate(words, seconds=15)
+                clip.parent.mkdir(parents=True, exist_ok=True)
+                clip.with_suffix(".txt").write_text(words, encoding="utf-8")
+                temp = clip.with_suffix(".tmp")
+                write(temp, samples, 24000)
+                temp.replace(clip)
+            words = clip.with_suffix(".txt").read_text(encoding="utf-8")
+        key = (voice, lang, mood, self.identity(voice, lang))
+        if key not in self.prompts:
+            audio, rate = VoiceReference.from_path(clip, words).decode()
+            self.prompts[key] = self.model.encode(audio, rate), words
+        return self.prompts[key]
+
+    def take(
+        self,
+        text: str,
+        voice: str,
+        lang: str,
+        quick: bool,
+        gone: Gone,
+        mood: str,
+        seed: int,
+    ) -> tuple[np.ndarray, int]:
+        """Return the samples and sampling rate of one attempt at a passage."""
+        codes, words = self.narrator(voice, lang, text, mood)
+        usual = max(1.0, spoken_length(text))
+        if tag := self.TAGS.get(mood):
+            # A tag colors the sentence that it stands before.
+            text = " ".join(tag + s.strip() for s in takes.sentences(text))
+        hook = watch(self.model, gone)
+        try:
+            samples = self.model.generate(
+                text, codes, words, seconds=2.5 * usual + 2, seed=seed
+            )
+        finally:
+            hook.remove()
+        return samples, 24000
 
     def release(self) -> None:
         """Unload the model."""
-        self.__dict__.pop("model", None)
+        super().release()
+        self.__dict__.pop("prompts", None)
 
 
-ENGINES: dict[str, Engine] = {engine.key: engine for engine in (OmniVoice(), Zonos())}
+ENGINES: dict[str, Engine] = {
+    engine.key: engine for engine in (OmniVoice(), Zonos(), HiggsVoice())
+}

@@ -86,6 +86,7 @@ Launch the desktop reader with [Book2Speech](https://github.com/BKris2315/book2s
 | Kokoro | The eight below | Processor | About 330 MB |
 | OmniVoice | Any, including Hungarian | NVIDIA graphics card with about 4 GB free | 3.3 GB |
 | Zonos3 Mini | 43, including Hungarian | Graphics card with about 3 GB free, or processor | 2.4 GB |
+| Higgs TTS 3 | 22, including Hungarian | NVIDIA graphics card with 12 GB, or 6 GB for audiobooks | 9.3 GB |
 
 The narrator list shows only engines that are installed and speak the language. A model that is not on the computer yet is marked with its download size, and downloads when you first press **Play** with it.
 
@@ -93,7 +94,9 @@ The narrator list shows only engines that are installed and speak the language. 
 
 **Zonos3 Mini** needs Transformers 4.57 or later, which the OmniVoice extra includes. It has 27 voices in ten languages. In other languages, such as Hungarian, they speak with a strong foreign accent. To avoid it, [design or copy a narrator](#make-your-own-narrator) in that language. On a processor it speaks about as fast as you listen, so expect short waits between passages. Install `zyphra-textnorm` for better reading of dates, currencies and units in English, German, Spanish, French, Italian, Portuguese, Chinese, Japanese and Korean. The model package runs Python code from its publisher, Zyphra. Libris loads one fixed version of it.
 
-Your own narrators appear in both engines, marked **saved**. Those recorded in the language of the book come first.
+**Higgs TTS 3** follows the mood of the text most closely, because it understands instructions such as *sad* or *angry*. It needs Transformers 5.3 or later and torchaudio in the Book2Speech environment. On a card with less than 12 GB, Libris loads it in 8 bits. That fits into 5 GB but is slow: a GTX 1660 Ti needs about 7 seconds for each second of speech, so use it there for audiobooks only. Without a narrator of yours it invents one and keeps it in `.libris/narrators`. See its [license terms](licensing.md) before you publish a recording.
+
+Your own narrators appear in all three engines, marked **saved**. Those recorded in the language of the book come first.
 
 Kokoro voices:
 
@@ -108,19 +111,21 @@ Kokoro voices:
 | Chinese (Mandarin) | 8 | `pip install "misaki[zh]"` |
 | Japanese | 5 | `pip install "misaki[ja]"`, then `python -m unidic download` |
 
-The reader remembers one voice per language. Kokoro reports word times for English only. In other languages Libris derives them from the length of each sound, so a highlight can be slightly off around numbers and contractions. Chinese and Japanese text is highlighted by phrase. OmniVoice and Zonos3 Mini report no word times. Libris derives them from the pauses in the speech and the length of the words, usually to within a fifth of a second.
+The reader remembers one voice per language. Kokoro reports word times for English only. In other languages Libris derives them from the length of each sound, so a highlight can be slightly off around numbers and contractions. Chinese and Japanese text is highlighted by phrase. The other engines report no word times. Libris derives them from the pauses in the speech and the length of the words, usually to within a fifth of a second.
 
 Inspired by [OpenReader](https://github.com/richardr1126/openreader), playback starts after the first short passage and keeps preparing speech while you listen. Up to ten passages, usually two to three minutes, wait ahead of the current one, and playback continues into the next chapter. If the computer generates speech more slowly than you listen, playback waits for the next passage and then resumes.
 
+Passages end where sentences end, because a model reads each passage on its own and a cut inside a sentence sounds like a break. Libris also checks what OmniVoice, Zonos3 Mini and Higgs TTS 3 say. It shortens pauses that no punctuation mark explains and removes clicks before the first word. If there is time, a speech recognizer listens for syllables said twice and for missing words, and a passage with such flaws is spoken again. The recognizer runs on the processor and covers Arabic, Dutch, English, Finnish, French, German, Greek, Hungarian, Italian, Polish, Portuguese, Russian and Spanish. Each language is a download of 1.3 GB, which starts in the background the first time you listen to it with one of these engines.
+
 Generated passages are stored in `.libris/speech` in your home folder and reused when you go back or reopen the book. The oldest are removed above 1 GB, which holds about four hours. The files contain narrated book text. You can delete the folder at any time. This cache is separate from saved audiobooks.
 
-Models and Kokoro voices download on first use and stay in the Hugging Face cache. Allow time for the initial download, and 10 to 15 seconds for OmniVoice or Zonos3 Mini to start. They leave the memory after five minutes without new speech. The local worker stays available while the reader is open, even when paused, and expires about 15 minutes after the page closes. Returning to Library closes the embedded voice worker. Reopen the reader to start a new session.
+Models and Kokoro voices download on first use and stay in the Hugging Face cache. Allow time for the initial download, and 10 to 15 seconds for the other engines to start. They leave the memory after five minutes without new speech. The local worker stays available while the reader is open, even when paused, and expires about 15 minutes after the page closes. Returning to Library closes the embedded voice worker. Reopen the reader to start a new session.
 
 Kokoro audio with word times can also be generated in advance in the same languages. For an existing recording, select its book, language and chapters under **Audio**, then choose **Word timing**. Source installs need `python -m pip install ".[align]"`. The first run fetches a Whisper model. Matching uses the transcript and chapter text. Word highlights may skip unmatched words. Browser voices depend on the browser reporting word boundaries. Untimed audio needs alignment for word tracking.
 
 ### Make your own narrator
 
-Open **Library → Narrators**. OmniVoice designs voices, and both OmniVoice and Zonos3 Mini can read with them. They need the same installation as [live reading](#listen-as-you-read).
+Open **Library → Narrators**. OmniVoice designs voices, and OmniVoice, Zonos3 Mini and Higgs TTS 3 can read with them. They need the same installation as [live reading](#listen-as-you-read).
 
 To design a voice:
 
@@ -134,9 +139,21 @@ To copy a voice:
 2. Choose its language and write down exactly what is said.
 3. Enter a name and select **Save**.
 
-Under **Your narrators**, **Hear it read** lets either engine read a sample. In the reader, choose the narrator under **Live voice**. Reopen the book if it was already open.
+Under **Your narrators**, **Hear it read** lets any of the three engines read a sample. In the reader, choose the narrator under **Live voice**. Reopen the book if it was already open.
 
 Zonos3 Mini takes the sound and accent of a voice from the recording. It also takes the pace, if the book is in the language of the recording. OmniVoice stays closer to the original. Designed voices come from OmniVoice, whose model is licensed for non-commercial use only.
+
+#### Add moods
+
+OmniVoice and Zonos3 Mini speak the way the recording sounds, so a calm recording gives a calm voice even in a fight. Give a narrator more recordings, and Libris picks the one that suits each passage:
+
+1. Select **Copy a recording** and choose a recording of the same person who sounds cheerful, sad, tense or angry, or who reads a dialogue.
+2. Set **Use for** to that mood, and write down exactly what is said.
+3. Enter the name of the narrator you already have and select **Save**.
+
+Passages without a suitable recording use the main one. Higgs TTS 3 needs no extra recordings, since it can act every mood with one voice.
+
+A small language model chooses the moods on your computer. Install [Ollama](https://ollama.com/download) and run `ollama pull gemma3:4b` once (3.3 GB). To use another model, set the environment variable `LIBRIS_MOOD_MODEL` to its name. It runs on the processor and takes about five seconds for each passage. Without it, Libris only tells dialogue from narration. The same happens while you wait for the first passages.
 
 Narrators are stored in the voice folder of Book2Speech, which shows them too: `~/.local/share/book2speech/voices` on Linux and `%APPDATA%\book2speech\voices` on Windows.
 
@@ -146,7 +163,7 @@ Open **Audio**, or choose **Add audio** under **My books**. Select the book, the
 
 - **Use a recording** searches [LibriVox](https://librivox.org/) by author or title. Recordings of the same text come first. **Download and add** shows the tracks next to the chapters. Set where the story starts on each side, since many recordings begin with an introduction. One track is needed for each chapter.
 - **From files…** adds audio that Book2Speech has already generated. Choose its manifest.
-- **Generate speech** reads the chapters with Kokoro or OmniVoice. Install [Book2Speech](https://github.com/BKris2315/book2speech) and the engine separately. Pick a voice from the list, enter an OmniVoice style or keep the default. For OmniVoice, the list holds [your narrators](#make-your-own-narrator). A long book takes hours and much disk space. Finished chapters are saved as it progresses.
+- **Generate speech** reads the chapters with Kokoro, OmniVoice, Zonos3 Mini or Higgs TTS 3. Install [Book2Speech](https://github.com/BKris2315/book2speech) and the engine separately. Pick a voice from the list, enter an OmniVoice style or keep the default. For the last three, the list holds [your narrators](#make-your-own-narrator). Their recordings highlight the words as they are spoken. A long book takes hours and much disk space. Finished chapters are saved as it progresses.
 
 To record a new bilingual book straight away, tick **Also record … audiobook afterwards** before you create it.
 

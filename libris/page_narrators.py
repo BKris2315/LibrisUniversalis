@@ -48,10 +48,19 @@ STYLES = {
     },
 }
 PACES = {"Slow": 0.75, "Normal": 1.0, "Brisk": 1.15}
+# Recordings for passages in other moods. The main one is for calm narration.
+MOODS = {
+    "Main recording": "",
+    "Cheerful": "cheerful",
+    "Sad": "sad",
+    "Tense": "tense",
+    "Angry": "angry",
+    "Dialogue": "dialogue",
+}
 
 
 class NarratorsPage(QWidget):
-    """Keep narrators for live reading and for audiobooks by OmniVoice."""
+    """Keep narrators for live reading and for audiobooks."""
 
     def __init__(self, library: Library) -> None:
         super().__init__()
@@ -65,8 +74,8 @@ class NarratorsPage(QWidget):
         layout.setSpacing(14)
         layout.addWidget(
             note(
-                "Your narrators appear in the reader under Live voice, for OmniVoice"
-                " and Zonos3 Mini. They sound most natural in the language of their"
+                "Your narrators appear in the reader under Live voice, for OmniVoice,"
+                " Zonos3 Mini and Higgs TTS 3. They sound most natural in the language of their"
                 " own recording."
             )
         )
@@ -85,6 +94,7 @@ class NarratorsPage(QWidget):
         self.engine = choice()
         self.engine.addItem("OmniVoice", "omni")
         self.engine.addItem("Zonos3 Mini", "zonos")
+        self.engine.addItem("Higgs TTS 3", "higgs")
         self.engine.setAccessibleName("Speech model")
         self.hear = button("Hear it read", self.read, "mode")
         row(content, self.engine, self.hear).setStretch(0, 1)
@@ -131,6 +141,20 @@ class NarratorsPage(QWidget):
             note(
                 "1 to 20 seconds of one clear voice, best 5 to 10. Use your own voice,"
                 " or one whose owner has agreed."
+            )
+        )
+        fields = form(recording.layout())
+        self.mood = choice()
+        for text, value in MOODS.items():
+            self.mood.addItem(text, value)
+        self.mood.currentIndexChanged.connect(self.refresh)
+        fields.addWidget(note("Use for"), 0, 0)
+        fields.addWidget(self.mood, 0, 1)
+        fields.setColumnStretch(1, 1)
+        recording.layout().addWidget(
+            note(
+                "To add a mood, enter the name of a narrator you have and record the"
+                " same person again."
             )
         )
         recording.layout().addStretch(1)
@@ -202,7 +226,8 @@ class NarratorsPage(QWidget):
         for i, (title, clip) in enumerate(self.clips.items()):
             code = narrators.language(clip)
             spoken = LANGUAGES.get(code, ("Language unknown",))[0]
-            item = QListWidgetItem(f"{title}\n{spoken}")
+            moods = "".join(f" · {mood}" for mood in narrators.recordings(title))
+            item = QListWidgetItem(f"{title}\n{spoken}{moods}")
             item.setData(256, title)
             self.list.addItem(item)
             if title == name or not i:
@@ -219,7 +244,10 @@ class NarratorsPage(QWidget):
         for b in self.plays:
             b.setEnabled(bool(self.takes))
         ready = self.clip if self.way.currentIndex() else self.group.checkedId() >= 0
-        self.keep.setEnabled(bool(ready and narrators.clean(self.name.text())))
+        name = narrators.clean(self.name.text())
+        if self.way.currentIndex() and self.mood.currentData():
+            ready = ready and name in narrators.saved()
+        self.keep.setEnabled(bool(ready and name))
 
     def current(self) -> str:
         """Return the name of the selected narrator."""
@@ -316,8 +344,9 @@ class NarratorsPage(QWidget):
     def save(self) -> None:
         """Keep the chosen take or the copied recording as a narrator."""
         name = narrators.clean(self.name.text())
+        mood = ""
         if self.way.currentIndex():
-            clip = self.clip
+            clip, mood = self.clip, self.mood.currentData()
             text, lang = self.text.toPlainText().strip(), self.lang.currentData()
             if not text:
                 self.library.status.setText("Write down the words of the recording.")
@@ -325,17 +354,26 @@ class NarratorsPage(QWidget):
         else:
             clip = self.takes[self.group.checkedId()]
             text, lang = self.made
+        moods = narrators.recordings(name)
+        question = ""
+        if mood in moods:
+            question = f"Replace the {mood} recording of {name}?"
+        elif not mood and name in narrators.saved():
+            question = f"Replace {name}?"
+            if moods:
+                question += " This also removes the recordings in other moods."
         if (
-            name in narrators.saved()
-            and QMessageBox.question(self, "Existing narrator", f"Replace {name}?")
+            question
+            and QMessageBox.question(self, "Existing narrator", question)
             != QMessageBox.StandardButton.Yes
         ):
             return
         self.silence()
-        narrators.save(name, clip, text, lang)
+        narrators.save(name, clip, text, lang, mood)
         self.name.clear()
         self.reload(name)
         self.library.audio.list_voices()
+        self.mood.setCurrentIndex(0)
         self.library.status.setText(
             f"Saved {name}. Choose it under Live voice in the reader."
         )

@@ -10,7 +10,7 @@ import json
 import re
 import sys
 import unicodedata
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import closing
 from difflib import SequenceMatcher
 from itertools import accumulate
@@ -268,22 +268,32 @@ def speech(
     return np.concatenate(samples), marks
 
 
-def render(lines: Sequence[str], target: Path, voice: str, code: str) -> None:
-    """Write one chapter recording and a JSON file with its word times."""
-    import torch
+def render(
+    lines: Sequence[str],
+    target: Path,
+    say: Callable[[str], tuple[np.ndarray, int, list[Mark]]],
+    size: int,
+    report: Callable[[str], object],
+) -> None:
+    """Write one chapter recording and a JSON file with its word times.
+
+    Args:
+        lines: The paragraphs or sentences of the chapter.
+        target: The audio file. The word times go beside it.
+        say: Returns the samples, sampling rate and word times of a passage.
+        size: Usual length of a passage in characters.
+        report: Receives a message before each passage.
+    """
     from src.audio import ChapterWriter
     from src.chaptering import split_for_tts
-    from src.tts_engines import KokoroEngine
 
-    torch.set_num_threads(min(4, torch.get_num_threads()))
-    engine = KokoroEngine(voice=voice, lang_code=code)
     spoken: list[Mark] = []
-    chunks = split_for_tts(" ".join(lines), 450, flexible=True)
+    chunks = split_for_tts(" ".join(lines), size, flexible=True)
     with closing(ChapterWriter()) as writer:
         for i, chunk in enumerate(chunks):
-            print("chunk", i + 1, "of", len(chunks), flush=True)
-            data, marks = speech(engine.pipeline, chunk, engine.voice, engine.speed)
-            start, end = writer.append(data, RATE)
+            report(f"chunk {i + 1} of {len(chunks)}")
+            data, rate, marks = say(chunk)
+            start, end = writer.append(data, rate)
             spoken.extend(
                 (w, start + s, min(end, start + e))
                 for w, s, e in marks
@@ -296,5 +306,21 @@ def render(lines: Sequence[str], target: Path, voice: str, code: str) -> None:
         temp.replace(target)
 
 
+def main(source: str, target: str, voice: str, code: str) -> None:
+    """Record a chapter with Kokoro."""
+    import torch
+    from src.tts_engines import KokoroEngine
+
+    torch.set_num_threads(min(4, torch.get_num_threads()))
+    engine = KokoroEngine(voice=voice, lang_code=code)
+
+    def say(text: str) -> tuple[np.ndarray, int, list[Mark]]:
+        data, marks = speech(engine.pipeline, text, engine.voice, engine.speed)
+        return data, RATE, marks
+
+    lines = json.loads(Path(source).read_bytes())
+    render(lines, Path(target), say, 450, lambda text: print(text, flush=True))
+
+
 if __name__ == "__main__":
-    render(json.loads(Path(sys.argv[1]).read_bytes()), Path(sys.argv[2]), *sys.argv[3:])
+    main(*sys.argv[1:])

@@ -82,6 +82,8 @@ class AudioPage(QWidget):
         self.engine.addItem("Kokoro · highlights words", "timed")
         self.engine.addItem("Kokoro", "kokoro")
         self.engine.addItem("OmniVoice", "omnivoice")
+        self.engine.addItem("Zonos3 Mini", "zonos")
+        self.engine.addItem("Higgs TTS 3", "higgs")
         self.voice = choice()
         self.voice.setEditable(True)
         self.voice.lineEdit().setPlaceholderText("Default")
@@ -271,7 +273,7 @@ class AudioPage(QWidget):
     def list_voices(self) -> None:
         """Offer the Kokoro voices for the language, or the saved narrators."""
         self.voice.clear()
-        if self.engine.currentData() == "omnivoice":
+        if self.engine.currentData() in catalog.ENGINES:
             self.voice.addItems(["@" + name for name in narrators.saved()])
         else:
             self.voice.addItems(list(VOICES.get(self.side.currentData(), ())))

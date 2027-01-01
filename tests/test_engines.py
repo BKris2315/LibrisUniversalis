@@ -14,8 +14,9 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from libris import engines, live, timed_speech
+from libris import engines, higgs, live, moods, narrators, timed_speech
 from tests.test_live import SpeechCase
+from tests.test_takes import RATE, sound
 
 
 def modules(**contents):
@@ -28,6 +29,19 @@ def modules(**contents):
     return patch.dict(sys.modules, result)
 
 
+class Tensor(np.ndarray):
+    """Numbers with the few PyTorch methods that the engines call."""
+
+    def to(self, device):
+        return self
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return np.asarray(self)
+
+
 class FakeModel:
     """Record the calls and run the hooks as a PyTorch module would."""
 
@@ -37,6 +51,10 @@ class FakeModel:
         self.calls, self.hooks, self.prompts = [], [], []
         self.seconds = seconds
         self.lm = self
+        # The codes of a recording are its samples here.
+        self.audio_tokenizer = SimpleNamespace(
+            device="cpu", decode=lambda codes: SimpleNamespace(audio_values=codes)
+        )
 
     def register_forward_pre_hook(self, hook):
         self.hooks.append(hook)
@@ -48,11 +66,13 @@ class FakeModel:
         self.calls.append({"text": text, **options})
         seconds = self.seconds[(len(self.calls) - 1) % len(self.seconds)]
         audio = np.full(int(seconds * self.sampling_rate), 0.5)
+        if "instruct" in options:
+            audio[40:60] = 0  # Designed narrators pause without a comma.
         return Take(audio) if "seed" in options else [audio]
 
     def create_voice_clone_prompt(self, ref_audio, ref_text):
         self.prompts.append((ref_audio, ref_text))
-        return Prompt(f"prompt {len(self.prompts)}")
+        return Prompt(f"prompt {len(self.prompts)}", ref_audio[0], ref_text)
 
 
 class Take:
@@ -63,15 +83,17 @@ class Take:
 
 
 class Prompt:
-    def __init__(self, name):
-        self.name = name
+    def __init__(self, name, audio, text):
+        self.name, self.ref_text = name, text
+        self.ref_audio_tokens = np.asarray(audio).view(Tensor)
 
     def save(self, path):
-        Path(path).write_text(self.name)
+        content = [self.name, self.ref_audio_tokens.tolist(), self.ref_text]
+        Path(path).write_text(json.dumps(content))
 
     @classmethod
     def load(cls, path):
-        return cls(Path(path).read_text())
+        return cls(*json.loads(Path(path).read_text()))
 
 
 class EngineCase(SpeechCase):
@@ -81,6 +103,9 @@ class EngineCase(SpeechCase):
         # Real packages and models may be installed here. They must stay unused.
         self.patch(engines, "find_spec", lambda name: None)
         self.patch(engines, "saved_voices", lambda: ["Ági"])
+        # Ollama may be running here too.
+        self.ask = MagicMock(side_effect=AssertionError("Ollama"))
+        self.patch(moods, "ask", self.ask)
         blocked = ("torch", "transformers", "omnivoice", "huggingface_hub", "src")
         patcher = patch.dict(sys.modules, dict.fromkeys(blocked))
         patcher.start()
@@ -140,11 +165,12 @@ class OmniVoiceTests(EngineCase):
         super().setUp()
         self.model = FakeModel()
         self.clip = self.root / "agi.wav"
-        self.clip.write_text("first")
+        self.clip.write_text("0.5")
         load = MagicMock(return_value=self.model)
 
         def from_path(clip, transcript):
-            return SimpleNamespace(decode=lambda: (clip.read_text(), 100))
+            audio = np.full(100, float(clip.read_text()))
+            return SimpleNamespace(decode=lambda: (audio, 100))
 
         fakes = modules(
             torch={
@@ -171,6 +197,10 @@ class OmniVoiceTests(EngineCase):
         (engine or self.engine).speak("Szia.", voice, lang, quick, lambda: False)
         return self.model.calls[-1]
 
+    def copied(self):
+        """Return the loudness and words of each recording that was copied."""
+        return [(audio[0], text) for (audio, _), text in self.model.prompts]
+
     def designs(self):
         return [call for call in self.model.calls if "instruct" in call]
 
@@ -189,6 +219,12 @@ class OmniVoiceTests(EngineCase):
         call = self.speak(engine=engines.OmniVoice())
         self.assertEqual(call["voice_clone_prompt"].name, "prompt 1")
         self.assertEqual(len(self.designs()), 1)
+        # The pauses in the recording leave a fifth of the time over. The stored
+        # narrator is measured too.
+        speeds = [
+            call["speed"] for call in self.model.calls if call not in self.designs()
+        ]
+        self.assertEqual([round(speed, 2) for speed in speeds], [1.25] * 4)
         self.assertEqual(self.engine.identity(voice, "hu"), identity)
         self.speak(lang="sk")
         self.assertEqual(len(self.designs()), 2)
@@ -207,7 +243,7 @@ class OmniVoiceTests(EngineCase):
     def test_saved_narrator(self):
         identity = self.engine.identity("@Ági", "hu")
         self.speak("@Ági")
-        self.assertEqual(self.model.prompts, [(("first", 100), "Szöveg.")])
+        self.assertEqual(self.copied(), [(0.5, "Szöveg.")])
         self.assertEqual(self.designs(), [])
         self.assertFalse(engines.NARRATORS.exists())
         os.utime(self.clip, (1, 1))
@@ -215,10 +251,23 @@ class OmniVoiceTests(EngineCase):
 
     def test_saved_narrator_is_recorded_again(self):
         self.speak("@Ági")
-        self.clip.write_text("second")
+        self.clip.write_text("0.25")
         os.utime(self.clip, (1, 1))
         self.speak("@Ági")
-        self.assertEqual(self.model.prompts[-1], (("second", 100), "Szöveg."))
+        self.assertEqual(self.copied()[-1], (0.25, "Szöveg."))
+
+    def test_saved_narrator_reads_with_the_recording_for_the_mood(self):
+        identity = self.engine.identity("@Ági", "hu")
+        sad = self.root / "sad.wav"
+        sad.write_text("0.75")
+        narrators.save("Ági", sad, "Szomorú szöveg.", "hu", "sad")
+        self.assertNotEqual(self.engine.identity("@Ági", "hu"), identity)
+        self.ask.side_effect = ["calm", "sad"]
+        self.speak("@Ági")
+        self.assertEqual(self.copied(), [(0.5, "Szöveg.")])
+        call = self.speak("@Ági")
+        self.assertEqual(self.copied()[1:], [(0.75, "Szomorú szöveg.")])
+        self.assertEqual(call["voice_clone_prompt"].ref_text, "Szomorú szöveg.")
 
     def test_design(self):
         audio, rate = self.engine.design("Mese.", "male, elderly", "hu", 0.85)
@@ -298,6 +347,208 @@ class ZonosTests(EngineCase):
     def test_cancelling(self):
         with self.assertRaises(engines.Cancelled):
             self.speak(1, gone=lambda: True)
+
+
+class FakeHiggs:
+    """Speak for a second and run the hooks as the real class does."""
+
+    def __init__(self):
+        self.calls, self.hooks = [], []
+
+    register_forward_pre_hook = FakeModel.register_forward_pre_hook
+
+    def encode(self, samples, rate):
+        return f"codes of {len(samples)}"
+
+    def generate(self, text, recording=None, words="", seconds=30, seed=1):
+        for hook in self.hooks:
+            hook(self, ())
+        self.calls.append((text, recording, words))
+        return np.full(24000, 0.5)
+
+
+class HiggsTests(EngineCase):
+    def setUp(self):
+        super().setUp()
+        self.model = FakeHiggs()
+        decoded = SimpleNamespace(decode=lambda: (np.full(200, 0.5), 100))
+        reference = SimpleNamespace(from_path=lambda path, transcript: decoded)
+        fakes = modules(src={}, src__reference={"VoiceReference": reference})
+        fakes.start()
+        self.addCleanup(fakes.stop)
+        self.ask.side_effect = None
+        self.ask.return_value = "calm"
+
+    def speak(self, text="Szia.", lang="hu", gone=lambda: False):
+        engine = engines.HiggsVoice()
+        engine.__dict__["model"] = self.model
+        engine.speak(text, "narrator", lang, False, gone)
+        return self.model.calls[-1]
+
+    def test_narrator_is_invented_once(self):
+        words = narrators.SAMPLES["hu"]
+        for _ in range(2):  # Each time in another session.
+            self.assertEqual(self.speak(), ("Szia.", "codes of 200", words))
+        invented = [text for text, codes, _ in self.model.calls if codes is None]
+        self.assertEqual(invented, [words])
+        self.speak(lang="de")
+        self.assertEqual(
+            sorted(p.name for p in engines.NARRATORS.glob("*.wav")),
+            ["higgs-de.wav", "higgs-hu.wav"],
+        )
+
+    def test_mood_is_set_before_every_sentence(self):
+        text, tag = "Jaj, nem! Segítség!", engines.HiggsVoice.TAGS["tense"]
+        self.assertEqual(self.speak(text)[0], text)
+        self.ask.return_value = "tense"
+        self.assertEqual(self.speak(text)[0], f"{tag}Jaj, nem! {tag}Segítség!")
+        with self.assertRaises(engines.Cancelled):
+            self.speak(gone=lambda: True)
+        self.assertEqual(self.model.hooks, [])
+
+    def test_graphics_card(self):
+        self.patch(engines.HiggsVoice, "folder", lambda engine: "folder")
+        for gigabytes, small in (
+            (None, None),
+            (4.3, None),
+            (5.5, True),
+            (11, True),
+            (11.5, False),
+            (24, False),
+        ):
+            card = SimpleNamespace(total_memory=(gigabytes or 0) * 1e9)
+            cuda = SimpleNamespace(
+                is_available=lambda: gigabytes is not None,
+                get_device_properties=lambda index: card,
+            )
+            with (
+                self.subTest(gigabytes=gigabytes),
+                modules(torch={"cuda": cuda}),
+                patch.object(higgs, "Higgs") as load,
+            ):
+                if small is None:
+                    with self.assertRaisesRegex(RuntimeError, "graphics card"):
+                        engines.HiggsVoice().model
+                    load.assert_not_called()
+                else:
+                    engines.HiggsVoice().model
+                    load.assert_called_once_with("folder", "cuda", small=small)
+
+    def test_installed(self):
+        for version, missing, expected in (
+            ("4.57.1", "", False),
+            ("5.2.9", "", False),
+            ("5.3.0", "", True),
+            ("5.10", "", True),
+            ("5.3.0", "torchaudio", False),
+        ):
+            with (
+                self.subTest(version=version, missing=missing),
+                patch.object(engines, "find_spec", lambda name: name != missing),
+                patch("importlib.metadata.version", return_value=version),
+            ):
+                self.assertEqual(engines.HiggsVoice().installed(), expected)
+
+
+class Reader(engines.Engine):
+    """Speak the given takes one after the other."""
+
+    key = "reader"
+
+    def __init__(self, *takes):
+        super().__init__()
+        self.takes, self.seeds = list(takes), []
+
+    def take(self, text, voice, lang, quick, gone, mood, seed):
+        self.seeds.append(seed)
+        return self.takes[len(self.seeds) - 1], RATE
+
+
+class SpeakTests(EngineCase):
+    """A text without punctuation that takes two seconds to say."""
+
+    TEXT = "aaaa bbbb cccc dddd eeee ffff"
+
+    def speak(self, *takes, heard=None, quick=False):
+        """Return the loudness, the seconds and the number of takes."""
+        engine, self.hear = Reader(*takes), MagicMock(side_effect=heard or [None] * 2)
+        self.patch(engines.LISTENER, "hear", self.hear)
+        samples, rate = engine.speak(self.TEXT, "any", "hu", quick, lambda: False)
+        self.assertEqual(len(set(engine.seeds)), len(engine.seeds))
+        return samples.max(), round(len(samples) / rate, 1), len(engine.seeds)
+
+    def test_better_take_is_kept(self):
+        first, second = sound((2, 0.5)), sound((2, 0.25))
+        stutter, worse = "aa" + self.TEXT, "aaaa"
+        for heard, expected in (
+            ([self.TEXT], (0.5, 2, 1)),
+            ([stutter, self.TEXT], (0.25, 2, 2)),
+            ([stutter, worse], (0.5, 2, 2)),
+            ([worse, stutter], (0.25, 2, 2)),
+        ):
+            with self.subTest(heard=heard):
+                self.assertEqual(self.speak(first, second, heard=heard), expected)
+
+    def test_kept_take_is_mended(self):
+        # A click and silence, and two long pauses inside the phrase.
+        start, pause = ((0.05, 0.1), (0.5, 0)), (0.8, 0)
+        halting = sound(*start, (1, 0.5), pause, (0.5, 0.5), pause, (0.5, 0.5))
+        self.assertEqual(self.speak(halting, halting), (0.5, 2.4, 2))
+        # While the listener waits, pauses are only shortened.
+        self.assertEqual(self.speak(halting, halting, quick=True), (0.5, 2.4, 1))
+
+    def test_hurry(self):
+        good, endless = sound((2, 0.25)), sound((9, 0.5))
+        self.assertEqual(self.speak(good, quick=True), (0.25, 2, 1))
+        self.assertEqual(self.speak(endless, good, quick=True), (0.25, 2, 2))
+        self.hear.assert_not_called()
+
+
+class ListenerTests(EngineCase):
+    def setUp(self):
+        super().setUp()
+        self.patch(engines, "find_spec", lambda name: True)
+        self.listener = engines.Listener()
+
+    def test_speech_goes_on_without_it(self):
+        samples = sound((1, 0.5))
+        for error in (
+            engines.Downloading("1 GB"),
+            RuntimeError("no network"),
+            OSError("broken file"),
+        ):
+            with (
+                self.subTest(error=error),
+                patch.object(self.listener, "model_folder", side_effect=error) as find,
+            ):
+                self.assertIsNone(self.listener.hear(samples, RATE, "hu"))
+                find.assert_called_once()
+                # There is no recognizer for this language.
+                self.assertIsNone(self.listener.hear(samples, RATE, "ja"))
+                find.assert_called_once()
+
+    def test_one_language_is_loaded_at_a_time(self):
+        loaded = []
+
+        def load(path):
+            loaded.append(path)
+            return MagicMock()
+
+        loader = SimpleNamespace(from_pretrained=load)
+        tokenizer = SimpleNamespace(from_pretrained=lambda path: None)
+        self.patch(self.listener, "model_folder", lambda: self.listener.repo)
+        with modules(
+            transformers={"Wav2Vec2ForCTC": loader, "Wav2Vec2CTCTokenizer": tokenizer}
+        ):
+            for lang in ("hu", "hu", "de"):
+                self.assertTrue(self.listener.prepare(lang))
+            self.listener.release()
+            self.assertFalse(self.listener.loaded())
+            self.listener.prepare("de")
+        self.assertEqual(
+            [path.rpartition("-")[2] for path in loaded],
+            ["hungarian", "german", "german"],
+        )
 
 
 class NumberTests(EngineCase):
@@ -408,7 +659,10 @@ class WorkerTests(EngineCase):
         self.omni.mark = "2"
         files.add(live.cache_file("Hola", "omni:any", "es"))
         files.add(live.cache_file("Hola", "zonos:any", "es"))
-        self.assertEqual(len(files), 4)
+        # Passages from before a change to the engines are spoken again.
+        self.patch(live, "RECIPE", live.RECIPE + 1)
+        files.add(live.cache_file("Hola", "zonos:any", "es"))
+        self.assertEqual(len(files), 5)
 
     def test_narrate_with_an_engine(self):
         self.zonos.model = "model"
@@ -453,7 +707,9 @@ class WorkerTests(EngineCase):
         with live.LOCK:
             self.assertFalse(unloaded(old))
         self.assertFalse(unloaded(now))
-        self.assertTrue(unloaded(old))
+        with patch.object(live.LISTENER, "release") as release:
+            self.assertTrue(unloaded(old))
+        release.assert_called_once()
         self.assertFalse(unloaded(server.spoke))
 
     def test_offer(self):

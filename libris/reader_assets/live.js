@@ -60,31 +60,59 @@ function liveControls() {
     ? " · downloads "+engine.download+" on first play" : " · loads on first play");
   $("#speak").textContent="▶ Play";
 }
+// Chinese, Japanese and Korean characters each take longer to say.
+const pace=code=>["ja","zh","ko"].includes(baseLang(code)) ? 0.35 : 1;
+// Words that end in a period without ending the sentence, such as Dr. or 3.
+const SHORT=/^(?:\p{L}|\d+|dr|prof|ifj|özv|id|pl|kb|ún|vö|ill|sz|mr|mrs|ms|st|jr|sr|sra|mme|vol)$/iu;
+// Find where a passage may end after a word: 2 is the end of a sentence, 1 is a
+// comma or the like. Quotes that open the next sentence stay with it.
+function ending(word,part,next) {
+  const end=part.match(/^([^.!?…。！？।]*)([.!?…。！？।]+)["'”’“»«)\]]*/u);
+  if(end && !/^\p{Ll}/u.test(next) && !(end[2]==="." && SHORT.test(word)))
+    return {at:end[0].length,rank:2};
+  // Not in numbers and times, such as 3,5 and 10:30.
+  const clause=part.match(/^.*?(?:[,;:–]["'”’“»«)\]]*(?=\s)|[—，、；：]["'”’“»«)\]]*)/su);
+  return clause && {at:clause[0].length,rank:1};
+}
 // Split rows into passages for the worker. The first is short so speech starts
 // quickly, and the next ones grow gradually so each is ready before the last one
-// ends. Chinese, Japanese and Korean characters each take longer to say.
-const pace=code=>["ja","zh","ko"].includes(baseLang(code)) ? 0.35 : 1;
+// ends. A model reads every passage on its own, so a cut inside a sentence is
+// heard as a break. Only very long sentences are cut, after a comma if possible.
 function passages(side,start,rows=chapter.rows) {
   const blocks=[];
   const base=pace(book.langs[side]);
   const size=full=>base*full*Math.min(1,(blocks.length+2)/6);
-  let current={text:"",map:[]};
-  function flush() {
-    if(current.map.length) blocks.push(current);
-    current={text:"",map:[]};
+  let text="", map=[], cuts=[];
+  function flush(cut={at:text.length,count:map.length}) {
+    if(map.length) blocks.push({text:text.slice(0,cut.at),map:map.slice(0,cut.count)});
+    text=text.slice(cut.at);
+    map=map.slice(cut.count);
+    cuts=cuts.filter(c=>c.count>cut.count)
+      .map(c=>({...c,at:c.at-cut.at,count:c.count-cut.count}));
   }
+  const last=(rank,from=0)=>cuts.findLast(c=>c.rank>=rank && c.at>=from);
   for(let i=start;i<rows.length;i++) {
     const line=rows[i][side];
     const matches=[...line.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu)];
     for(let n=0;n<matches.length;n++) {
-      const part=line.slice(n===0?0:matches[n].index,matches[n+1]?.index);
+      const from=n===0?0:matches[n].index;
+      const part=line.slice(from,matches[n+1]?.index).slice(0,490);
+      // The worker takes 500 characters at most.
+      while(map.length && text.length+part.length>450) flush(last(2)||last(1));
+      const lead=matches[n].index-from;
+      const cut=ending(matches[n][0],part.slice(lead),matches[n+1]?.[0]||"");
+      map.push([i,n]);
+      if(cut) cuts.push({at:text.length+lead+cut.at,count:map.length,rank:cut.rank});
+      text+=part;
       const limit=size(360);
-      if(current.text.length+part.length>limit) flush();
-      current.text+=part.slice(0,490);
-      current.map.push([i,n]);
+      if(text.length>limit) {
+        const end=last(2,limit/3) || (text.length>Math.max(limit,300*base) && last(1,limit/3));
+        if(end) flush(end);
+      }
     }
-    current.text+=" ";
-    if(current.text.length>size(210)) flush();
+    text+=" ";
+    if(text.length>size(210)) flush();
+    else if(map.length) cuts.push({at:text.length,count:map.length,rank:2});
   }
   flush();
   return blocks;

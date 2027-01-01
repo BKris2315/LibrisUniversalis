@@ -32,10 +32,26 @@ if TYPE_CHECKING:
     from kokoro import KModel, KPipeline
 
 if __package__:
-    from .engines import ENGINES, SAVED, Cancelled, Downloading, Engine, free_memory
+    from .engines import (
+        ENGINES,
+        LISTENER,
+        SAVED,
+        Cancelled,
+        Downloading,
+        Engine,
+        free_memory,
+    )
     from .timed_speech import RATE, pointers, share_words, speech
 else:
-    from engines import ENGINES, SAVED, Cancelled, Downloading, Engine, free_memory
+    from engines import (
+        ENGINES,
+        LISTENER,
+        SAVED,
+        Cancelled,
+        Downloading,
+        Engine,
+        free_memory,
+    )
     from timed_speech import RATE, pointers, share_words, speech
 
 # Kokoro's voice IDs and labels per language, best first. The reader page shares
@@ -55,6 +71,9 @@ IDLE = 900
 RESTING = 300  # Seconds without speech until a large model leaves the memory.
 SPEECH = Path.home() / ".libris" / "speech"
 SPEECH_LIMIT = 1 << 30  # About four hours of narration.
+# Counts the changes to how the engines beside Kokoro are used. Stored passages
+# from before such a change are spoken again.
+RECIPE = 2
 
 
 def default_voice(lang: str) -> str:
@@ -189,7 +208,7 @@ def cache_file(text: str, voice: str, lang: str = "") -> Path:
     engine, name = engine_of(voice)
     parts = ["live-v1", voice, text]
     if engine:
-        parts += [lang, engine.identity(name, lang)]
+        parts += [lang, engine.identity(name, lang), RECIPE]
     key = json.dumps(parts).encode()
     return SPEECH / (hashlib.sha256(key).hexdigest() + ".json")
 
@@ -347,6 +366,7 @@ class SpeechServer(ThreadingHTTPServer):
                     self.spoke = 0.0
                     for engine in ENGINES.values():
                         engine.release()
+                    LISTENER.release()
                     free_memory()
                 finally:
                     LOCK.release()

@@ -1,4 +1,3 @@
-import hashlib
 import inspect
 import io
 import json
@@ -8,12 +7,13 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from libris import catalog, narrators
+from libris import catalog, engines, narrators, timed_speech
+from tests.test_engines import modules
 from tests.test_library import LibraryCase, WindowCase
 
 
@@ -79,6 +79,34 @@ class KeepTests(VoiceCase):
             narrators.remove("Dr. Ágh")
         self.assertEqual(list(narrators.saved()), ["Béla", "zoli"])
         self.assertEqual([p for p in self.voices.iterdir() if "Ágh" in p.name], [])
+
+    def test_moods_belong_to_their_narrator(self):
+        clip = self.root / "take.wav"
+
+        def save(sound, mood=""):
+            clip.write_text(sound)
+            narrators.save("Ági", clip, f" {sound} words ", "hu", mood)
+
+        save("calm")
+        for sound in ("old", "sad"):
+            save(sound, "sad")
+        save("angry", "angry")
+        self.assertEqual(list(narrators.saved()), ["Ági"])
+        self.assertEqual(narrators.saved()["Ági"].read_text(), "calm")
+        found = narrators.recordings("Ági")
+        self.assertEqual(
+            {mood: path.read_text() for mood, path in found.items()},
+            {"angry": "angry", "sad": "sad"},
+        )
+        self.assertEqual(found["sad"].with_suffix(".txt").read_text(), "sad words")
+        self.assertEqual(narrators.recordings("Béla"), {})
+        # The moods of the old voice do not suit another person.
+        save("new")
+        self.assertEqual(narrators.recordings("Ági"), {})
+        save("sad", "sad")
+        narrators.remove("Ági")
+        save("newer")
+        self.assertEqual(narrators.recordings("Ági"), {})
 
     def test_unknown_language(self):
         clip = self.root / "a.wav"
@@ -202,6 +230,9 @@ class FakeEngine:
             raise self.downloading(self.waits.pop())
         return "model"
 
+    def built_in(self):
+        return {"female": {}, "male": {}}
+
     def design(self, *args):
         self.calls.append(args)
         seconds = self.seconds[len(self.calls) - 1]
@@ -220,9 +251,12 @@ class WorkerTests(VoiceCase):
         engines, torch = ModuleType("engines"), ModuleType("torch")
         engines.Downloading, engines.SAVED = downloading, "@"
         engines.ENGINES = {"omni": self.engine}
+        engines.LISTENER = self.listener = MagicMock()
         torch.manual_seed = self.seed = MagicMock()
         for p in (
-            patch.dict(sys.modules, engines=engines, torch=torch),
+            patch.dict(
+                sys.modules, engines=engines, torch=torch, timed_speech=timed_speech
+            ),
             patch.object(narrators.time, "sleep"),
         ):
             p.start()
@@ -230,8 +264,10 @@ class WorkerTests(VoiceCase):
 
     def request(self, **request):
         """Return the answer, its kind and the messages before it."""
+        if request["action"] != "record":
+            request["out"] = str(self.root)
         with patch.object(sys, "stdout", io.StringIO()) as out:
-            narrators.main({"out": str(self.root), **request})
+            narrators.main(request)
         lines = [json.loads(line)["narrator"] for line in out.getvalue().splitlines()]
         kind, answer = lines.pop()
         self.assertEqual({k for k, _ in lines} - {"progress"}, set())
@@ -270,6 +306,57 @@ class WorkerTests(VoiceCase):
         self.assertEqual(kind, "error")
         self.assertIn("Omni is not installed", text)
 
+    def test_record(self):
+        lines = ["Egy kettő.", "Három."]
+        source, target = self.root / "lines.json", self.root / "chapter.wav"
+        source.write_text(json.dumps(lines), encoding="utf-8")
+
+        class Writer:
+            def __init__(self):
+                self.seconds = 0
+
+            def append(self, data, rate):
+                start, self.seconds = self.seconds, self.seconds + len(data) / rate
+                return start, self.seconds
+
+            def export(self, path):
+                path.write_text(f"{self.seconds} seconds")
+
+            def close(self):
+                pass
+
+        def speak(text, voice, lang, quick, gone):
+            self.engine.calls.append((text, voice, lang, quick))
+            return np.full(100, 0.5), 100
+
+        request = dict(action="record", engine="omni", lang="hu")
+        request |= {"source": str(source), "target": str(target)}
+        self.listener.prepare.side_effect = RuntimeError("no network")
+        with (
+            modules(
+                src={},
+                src__audio={"ChapterWriter": Writer},
+                src__chaptering={"split_for_tts": lambda text, size, flexible: lines},
+            ),
+            patch.object(self.engine, "speak", speak),
+        ):
+            # Without a voice the first one serves.
+            kind, path, messages = self.request(**request, voice="")
+            self.assertEqual((kind, path), ("result", str(target)))
+            self.assertEqual(
+                self.engine.calls, [(text, "female", "hu", False) for text in lines]
+            )
+            self.assertEqual(target.read_text(), "2.0 seconds")
+            times = json.loads(target.with_suffix(".json").read_bytes())
+            self.assertEqual([t[1:3] for t in times], [[0, 0], [0, 1], [1, 0]])
+            self.assertEqual([times[0][0], *times[2][::3]], [0, 1, 2])
+            self.assertEqual(messages[-2:], ["chunk 1 of 2", "chunk 2 of 2"])
+            self.assertTrue(any("without it" in text for text in messages))
+            self.request(**request, voice="@Ági")
+            self.assertEqual(self.engine.calls[-1][1], "@Ági")
+        self.engine.ready = False
+        self.assertEqual(self.request(**request, voice="")[0], "error")
+
     def test_errors(self):
         for error, message in (
             (RuntimeError("CUDA Out of memory. Tried 2 GB"), "too little free memory"),
@@ -294,48 +381,67 @@ class AudiobookTests(LibraryCase):
         self.clip.write_text("first")
         narrators.save("Ági", self.clip, "- Jó estét!", "hu")
 
-    def narrate(self, voice):
-        """Return the Book2Speech command, or None if the audio existed."""
+    def narrate(self, voice="", engine="omnivoice", lang="en"):
+        """Return the request to the speech models, or None if the audio existed."""
+        requests = []
 
-        def stub(cmd, **kwargs):
-            folder = Path(cmd[cmd.index("--output") + 1])
-            narrators.write(folder / "a.wav", np.zeros(9), 8000)
-            (folder / "manifest.json").write_text('{"chapters": [{"file": "a.wav"}]}')
-            return SimpleNamespace(returncode=0)
-
-        with patch.object(catalog.subprocess, "run", side_effect=stub) as run:
-            catalog.generate(
-                self.book, "en", "book2speech", "omnivoice", voice, lambda m: None
+        def ask(program, request, progress):
+            arguments = dict(request)
+            action = narrators.ACTIONS[arguments.pop("action")]
+            inspect.signature(action).bind(progress, **arguments)
+            self.assertIn(request["engine"], engines.ENGINES)
+            self.assertEqual(
+                json.loads(Path(request["source"]).read_bytes()), ["Hello."]
             )
-        return run.call_args.args[0] if run.called else None
+            target = Path(request["target"])
+            target.write_bytes(b"audio")
+            target.with_suffix(".json").write_text("[[0, 0, 0, 1]]")
+            requests.append(request)
+
+        with (
+            patch.object(narrators, "ask", ask),
+            patch.object(catalog.subprocess, "run", side_effect=AssertionError),
+        ):
+            catalog.generate(
+                self.book, lang, "book2speech", engine, voice, lambda m: None
+            )
+        return requests[0] if requests else None
+
+    def audio(self, lang="en"):
+        return self.book["chapters"][0]["audio"][lang]
 
     def test_saved_narrator(self):
-        cmd = self.narrate("@Ági")
-        clip = narrators.saved()["Ági"]
-        self.assertEqual(cmd[cmd.index("--ref-audio") + 1], str(clip))
-        # Words that start with a dash must not look like an option.
-        self.assertIn("--ref-text=- Jó estét!", cmd)
-        self.assertNotIn("--style", cmd)
-        first = self.book["chapters"][0]["audio"]["en"]
+        self.assertEqual(self.narrate("@Ági")["voice"], "@Ági")
+        known = {self.audio()}
         self.assertIsNone(self.narrate("@Ági"))
-        narrators.save("Ági", self.clip, "Szia!", "hu")
-        os.utime(clip, (1, 1))
-        self.assertIn("--ref-text=Szia!", self.narrate("@Ági"))
-        self.assertNotEqual(self.book["chapters"][0]["audio"]["en"], first)
+        # The chapter is read again with a new recording, also for a mood.
+        for mood in ("", "sad"):
+            narrators.save("Ági", self.clip, "Szia!", "hu", mood)
+            os.utime(narrators.saved()["Ági"], (1, 1))
+            self.assertIsNotNone(self.narrate("@Ági"))
+            self.assertNotIn(self.audio(), known)
+            known.add(self.audio())
         with self.assertRaisesRegex(ValueError, "no narrator called Nobody"):
             self.narrate("@Nobody")
 
-    def test_other_voices_keep_their_audio(self):
-        for voice in ("", "male, elderly"):
-            cmd = self.narrate(voice)
-            self.assertEqual("--style" in cmd, bool(voice))
-            self.assertNotIn("--ref-audio", cmd)
-            # Changing this key would orphan the audiobooks that users have.
-            key = json.dumps(["Hello.", "omnivoice", "en", voice]).encode()
-            self.assertIn(
-                hashlib.sha256(key).hexdigest(),
-                self.book["chapters"][0]["audio"]["en"],
-            )
+    def test_engines_record_with_word_times(self):
+        self.book["langs"] = ["en", "pt-br"]
+        self.book["chapters"][0]["rows"] = [["Hello.", "Hello.", True]]
+        files = set()
+        for engine, key in catalog.ENGINES.items():
+            for voice in ("", "male, elderly"):
+                with self.subTest(engine=engine, voice=voice):
+                    request = self.narrate(voice, engine)
+                    self.assertEqual(
+                        [request[k] for k in ("engine", "voice", "lang")],
+                        [key, voice, "en"],
+                    )
+                    timings = self.book["chapters"][0]["timings"]
+                    self.assertEqual(timings["en"], [[0, 0, 0, 1]])
+                    self.assertIsNone(self.narrate(voice, engine))
+                    files.add(self.audio())
+        self.assertEqual(len(files), 2 * len(catalog.ENGINES))
+        self.assertEqual(self.narrate(lang="pt-br")["lang"], "pt")
 
 
 class PageTests(WindowCase):
@@ -502,6 +608,55 @@ class PageTests(WindowCase):
         self.choose("/music/short.mp3")
         self.assertEqual(self.dialog.status.text(), "Too short")
         self.assertFalse(page.keep.isEnabled())
+
+    def test_record_a_mood(self):
+        page = self.page
+        self.keep("Ági", "hu")
+        self.language("hu")
+        page.copy.click()
+        self.choose("/music/sad.mp3")
+        page.text.setPlainText("Jaj nekem.")
+
+        def save(mood, answer=None):
+            """Save under this mood. Return the question, if there was one."""
+            page.mood.setCurrentIndex(page.mood.findData(mood))
+            page.name.setText("Ági")
+            self.assertTrue(page.keep.isEnabled())
+            with self.question(answer or "No") as question:
+                page.save()
+            self.assertEqual(question.called, answer is not None)
+            return question.call_args.args[2] if answer else ""
+
+        # A mood needs a narrator to belong to.
+        page.mood.setCurrentIndex(page.mood.findData("sad"))
+        page.name.setText("Béla")
+        self.assertFalse(page.keep.isEnabled())
+        page.mood.setCurrentIndex(0)
+        self.assertTrue(page.keep.isEnabled())
+
+        save("sad")
+        sad = narrators.recordings("Ági")["sad"]
+        self.assertEqual(sad.read_text(), "copy 1")
+        self.assertEqual(narrators.saved()["Ági"].read_text(), "Ági")
+        self.assertEqual(page.list.currentItem().text(), "Ági\nHungarian · sad")
+        self.assertEqual(page.mood.currentIndex(), 0)
+        self.choose("/music/other.mp3")
+        for answer, content in (("No", "copy 1"), ("Yes", "copy 2")):
+            self.assertIn("sad recording", save("sad", answer))
+            self.assertEqual(sad.read_text(), content)
+        # A new main recording is another voice.
+        self.assertIn("other moods", save("", "Yes"))
+        self.assertEqual(narrators.recordings("Ági"), {})
+        self.assertEqual(page.list.currentItem().text(), "Ági\nHungarian")
+
+    def test_audiobook_engines_offer_the_narrators(self):
+        self.keep("Ági", "hu")
+        audio = self.dialog.audio
+        for engine in catalog.ENGINES:
+            with self.subTest(engine=engine):
+                audio.engine.setCurrentIndex(audio.engine.findData(engine))
+                self.assertEqual(audio.engine.currentData(), engine)
+                self.assertEqual(audio.voice.itemText(0), "@Ági")
 
     def test_hear_a_narrator(self):
         page = self.page

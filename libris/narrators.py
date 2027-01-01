@@ -1,4 +1,4 @@
-"""Design, copy and keep narrators for OmniVoice and Zonos3 Mini.
+"""Design, copy and keep narrators for OmniVoice, Zonos3 Mini and Higgs TTS 3.
 
 The library page uses the functions up to ``ask``. The rest runs in a process of
 its own under the Book2Speech interpreter, which holds the speech models.
@@ -74,14 +74,36 @@ def saved() -> dict[str, Path]:
     return {p.stem: p for p in sorted(clips, key=lambda p: p.stem.casefold())}
 
 
+def mood_folder(name: str) -> Path:
+    """Return where the recordings of a narrator in other moods are kept.
+
+    Book2Speech does not look into folders, so they are no narrators there.
+    """
+    return folder() / "moods" / name
+
+
+def recordings(name: str) -> dict[str, Path]:
+    """Return the recordings of a narrator in other moods than calm."""
+    clips = mood_folder(name).glob("*.wav")
+    return {p.stem: p for p in sorted(clips) if p.with_suffix(".txt").is_file()}
+
+
 def clean(name: str) -> str:
     """Return a name that can serve as a file name."""
     return re.sub(r'[\\/:*?"<>|\x00-\x1f]|^[\s.]+|[\s.]+$', "", name)
 
 
-def save(name: str, clip: Path, text: str, lang: str) -> None:
-    """Keep a WAV recording and the words spoken in it as a narrator."""
-    target = folder() / f"{name}.wav"
+def save(name: str, clip: Path, text: str, lang: str, mood: str = "") -> None:
+    """Keep a WAV recording and the words spoken in it as a narrator.
+
+    With a mood the recording is added to the narrator of this name. Without one
+    it replaces the narrator and the recordings of the old voice in other moods.
+    """
+    if mood:
+        target = mood_folder(name) / f"{mood}.wav"
+    else:
+        target = folder() / f"{name}.wav"
+        shutil.rmtree(mood_folder(name), ignore_errors=True)
     target.parent.mkdir(parents=True, exist_ok=True)
     text = text.strip()
     target.with_suffix(".txt").write_text(text, encoding="utf-8")
@@ -96,6 +118,7 @@ def remove(name: str) -> None:
     """Delete a narrator."""
     for suffix in (".wav", ".txt", ".json"):
         (folder() / (name + suffix)).unlink(missing_ok=True)
+    shutil.rmtree(mood_folder(name), ignore_errors=True)
 
 
 def ask(
@@ -227,7 +250,42 @@ def hear(
     return write(Path(out) / f"{engine}.wav", samples, rate)
 
 
-ACTIONS = {"design": design, "copy": copy, "hear": hear}
+def record(
+    report: Callable[[str], object],
+    engine: str,
+    voice: str,
+    lang: str,
+    source: str,
+    target: str,
+) -> str:
+    """Let an engine read a chapter, and write its audio and word times."""
+    from engines import ENGINES, LISTENER
+    from timed_speech import Mark, render, share_words
+
+    speaker = ENGINES[engine]
+    if not speaker.installed():
+        raise RuntimeError(
+            f"{speaker.label} is not installed in the Book2Speech environment."
+        )
+    report(f"Loading {speaker.label}…")
+    patiently(lambda: speaker.model, report)
+    try:
+        patiently(lambda: LISTENER.prepare(lang), report)
+    except (RuntimeError, OSError):
+        report("The speech checker is not available. Recording without it…")
+    voice = voice or next(iter(speaker.built_in()))
+
+    def say(text: str) -> tuple[np.ndarray, int, list[Mark]]:
+        samples, rate = speaker.speak(text, voice, lang, False, lambda: False)
+        return samples, rate, share_words(text, samples, rate)
+
+    lines = json.loads(Path(source).read_bytes())
+    # Shorter passages than Kokoro's, so that the mood can change more often.
+    render(lines, Path(target), say, 300, report)
+    return target
+
+
+ACTIONS = {"design": design, "copy": copy, "hear": hear, "record": record}
 
 
 def main(request: dict[str, Any]) -> None:

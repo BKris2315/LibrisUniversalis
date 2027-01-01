@@ -26,6 +26,8 @@ Version 0.1.0 was released under [GPLv3](https://github.com/BKris2315/LibrisUniv
 
 The GUI now loads [PySide6 Essentials](https://pypi.org/project/PySide6-Essentials/) separately under its LGPLv3 option. Third-party components remain under their own licenses. Review [Qt’s LGPL distribution requirements](https://www.qt.io/development/open-source-lgpl-obligations) before packaging Qt with the app, including notices, library source availability and the ability to replace the libraries.
 
+Libris can download and run [Higgs TTS 3](https://huggingface.co/bosonai/higgs-tts-3-4b), which is not part of Libris. Built with Higgs TTS 3 licensed from Boson AI USA, Inc. Its [license](https://huggingface.co/bosonai/higgs-tts-3-4b/blob/main/LICENSE) allows research and noncommercial use. You may also publish audiobooks made with it, even for money, if you credit it visibly, for example: "This audio was created with Boson AI's Higgs Audio". Copy only voices whose owner has agreed.
+
 ## Translating a book
 
 The app license does not automatically apply to translated text. Commercial use of the app to create that text still requires consent.

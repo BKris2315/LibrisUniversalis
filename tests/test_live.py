@@ -428,6 +428,57 @@ class PlaybackTests(SpeechCase):
         self.assertFalse([v for v in voices if v.startswith("live:")])
         self.assertEqual(self.errors, [])
 
+    def cut(self, page, *rows):
+        """Return the passages of a text, and check that no word is lost."""
+        blocks = page.evaluate(
+            "rows => passages(0,0,rows)", [[row, "", True] for row in rows]
+        )
+        words = [timed_speech.WORD.findall(row) for row in rows]
+        self.assertEqual(
+            [pair for block in blocks for pair in block["map"]],
+            [[i, n] for i, row in enumerate(words) for n in range(len(row))],
+        )
+        for block in blocks:
+            self.assertEqual(
+                timed_speech.WORD.findall(block["text"]),
+                [words[i][n] for i, n in block["map"]],
+            )
+        texts = [block["text"].strip() for block in blocks]
+        self.assertEqual(" ".join(texts).split(), " ".join(rows).split())
+        self.assertLessEqual(max(map(len, texts)), 500)
+        return texts
+
+    def test_passages_end_with_sentences(self):
+        page, _ = self.open(1)
+        sentences = [
+            "Dr. Kovács a 3. fejezet végén elaludt a nagy karosszékben.",
+            "– Hol? – kérdezte Anna, és körülnézett a sötét szobában.",
+            "„Nem tudom” – felelte a férfi, aki az ablaknál állt.",
+            "„Gyere ide!” – kiáltotta valaki odakintről.",
+            "Ugyan… Miért mennék?",
+        ]
+        ends = tuple(s[-12:] for s in sentences) + ("Ugyan…",)
+        for rows in ([" ".join(sentences * 8)], sentences * 8):
+            texts = self.cut(page, *rows)
+            self.assertGreater(len(texts), 5)
+            self.assertEqual([t for t in texts if not t.endswith(ends)], [])
+            self.assertLess(len(texts[0]), 150)
+        # Long sentences are cut after a comma, and only without one at a word.
+        clause = "elindult a hegyek felé az úton"
+        first, *_ = self.cut(page, f"{clause}, " * 30 + "este.")
+        self.assertGreater(len(first), 250)
+        self.assertTrue(first.endswith("úton,"), first)
+        self.assertEqual(len(self.cut(page, f"{clause} " * 8 + "este.")), 1)
+        self.assertGreater(len(self.cut(page, f"{clause} " * 30 + "este.")), 1)
+        self.assertEqual(self.errors, [])
+
+    def test_numbers_are_not_cut(self):
+        page, _ = self.open(1)
+        for number in ("3,5", "10:30"):
+            with self.subTest(number=number):
+                text = "szó " * 74 + f"akkor {number} után " + "szó " * 40 + "este."
+                self.cut(page, text)
+
     def test_playback_continues_after_errors_and_chapters(self):
         page, (first, second) = self.open(5, 4)
         # Both attempts for the fourth passage fail while the third is playing,
