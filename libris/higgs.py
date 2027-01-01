@@ -80,6 +80,56 @@ def packed(weight: torch.Tensor) -> Any:
     return Packed((weight / scale).round().to(torch.int8), scale[:, 0])
 
 
+def attend(
+    module: Any,
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+    scaling: float,
+    **_: object,
+) -> tuple[torch.Tensor, None]:
+    """Compute attention without a copy of the memory for every head.
+
+    Four heads share each key and value. Transformers repeats these for the heads
+    if there is a mask, which takes longer the more has been said. With one new
+    frame, the heads that share a key can pass for four frames of one head.
+    """
+    from torch.nn.functional import scaled_dot_product_attention
+
+    count, heads, frames, size = query.shape
+    if frames == 1:
+        query = query.reshape(count, key.shape[1], -1, size)
+        result = scaled_dot_product_attention(
+            query, key, value, attn_mask=attention_mask, scale=scaling
+        ).reshape(count, heads, 1, size)
+    else:
+        result = scaled_dot_product_attention(
+            query,
+            key,
+            value,
+            attn_mask=attention_mask,
+            is_causal=attention_mask is None,
+            scale=scaling,
+            enable_gqa=True,
+        )
+    return result.transpose(1, 2), None
+
+
+def text_model(settings: dict[str, Any]) -> Any:
+    """Return the text model, before its weights are loaded.
+
+    Args:
+        settings: Arguments of ``Qwen3Config``.
+    """
+    from transformers import AttentionInterface, Qwen3Config, Qwen3Model
+
+    AttentionInterface.register("libris", attend)
+    config = Qwen3Config(**settings)
+    config._attn_implementation = "libris"
+    return Qwen3Model(config)
+
+
 @dataclass(eq=False)
 class Line:
     """A text to say and how to say it.
@@ -125,13 +175,18 @@ class Memory:
 
     The caches in Transformers need passages of the same length, and copy
     everything at every step. Here a passage can end and another one can take its
-    row while the others go on.
+    row while the others go on. Numbers of 32 bits are kept in 16, which changes
+    the speech less than rounding the weights does and leaves room for more rows.
     """
 
     STEP = 128  # Columns to add at a time.
 
     def __init__(self, config: Any, like: torch.Tensor) -> None:
-        """Start empty, on the device and with the precision of a tensor."""
+        """Start empty, on the device of a tensor that the model computes with."""
+        import torch
+
+        if like.dtype == torch.float32:
+            like = like.new_empty(0, dtype=torch.float16)
         shape = (2, 0, config.num_key_value_heads, 0, config.head_dim)
         self.layers = [like.new_empty(shape)] * config.num_hidden_layers
         self.row: int | None = None  # The only row to fill, from its start.
@@ -169,13 +224,14 @@ class Memory:
         """Add to a layer and return all of it, as Transformers asks for it."""
         import torch
 
-        store, new = self.layers[layer], torch.stack((keys, values))
+        store = self.layers[layer]
+        new = torch.stack((keys, values)).to(store.dtype)
         if self.row is not None:
             store[:, self.row, :, : new.shape[3]] = new[:, 0]
             return keys, values
         rows = torch.arange(len(keys), device=keys.device)
         store[:, rows, :, self.columns] = new[:, :, :, 0].transpose(0, 1)
-        known = store[:, : len(keys), :, : self.longest]
+        known = store[:, : len(keys), :, : self.longest].to(keys.dtype)
         return known[0], known[1]
 
 
@@ -197,21 +253,17 @@ class Higgs:
         from transformers import (
             HiggsAudioV2TokenizerConfig,
             HiggsAudioV2TokenizerModel,
-            Qwen3Config,
-            Qwen3Model,
         )
 
         path = Path(folder)
         self.device = device
         self.tokenizer = Tokenizer.from_file(str(path / "tokenizer.json"))
         settings = json.loads((path / "config.json").read_text(encoding="utf-8"))
-        config = Qwen3Config(**settings["text_config"])
-        config._attn_implementation = "sdpa"
         with torch.device("meta"):
-            self.body = Qwen3Model(config)
+            self.body = text_model(settings["text_config"])
         # These tables are computed, not loaded.
         rotary = type(self.body.rotary_emb)
-        self.body.rotary_emb = rotary(config=config).to(device)
+        self.body.rotary_emb = rotary(config=self.body.config).to(device)
         self.codec = HiggsAudioV2TokenizerModel(
             HiggsAudioV2TokenizerConfig(
                 acoustic_model_config=ACOUSTIC,
@@ -372,8 +424,9 @@ class Higgs:
         if not str(self.device).startswith("cuda"):
             return 1
         config = self.body.config
+        # Keys and values of 16 bits.
         row = 2 * config.num_hidden_layers * config.num_key_value_heads
-        row *= config.head_dim * self.audio.element_size() * columns
+        row *= config.head_dim * 2 * columns
         free = torch.cuda.mem_get_info()[0]
         free += torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
         # The audio tokenizer needs more than the steps of the text model.

@@ -33,25 +33,26 @@ class RunTests(unittest.TestCase):
 
     def setUp(self):
         import torch
-        from transformers import Qwen3Config, Qwen3Model
 
         self.addCleanup(torch.set_num_threads, torch.get_num_threads())
         torch.set_num_threads(1)  # Faster for so small a model.
         torch.manual_seed(0)
-        config = Qwen3Config(
-            vocab_size=300,
-            hidden_size=64,
-            intermediate_size=128,
-            num_hidden_layers=3,
-            num_attention_heads=4,
-            num_key_value_heads=2,
-            head_dim=16,
+        body = higgs.text_model(
+            {
+                "vocab_size": 300,
+                "hidden_size": 64,
+                "intermediate_size": 128,
+                "num_hidden_layers": 2,
+                # Two heads for each of two keys would hide a wrong order.
+                "num_attention_heads": 6,
+                "num_key_value_heads": 2,
+                "head_dim": 16,
+            }
         )
-        config._attn_implementation = "sdpa"
         self.model = model = higgs.Higgs.__new__(higgs.Higgs)
         model.device = "cpu"
         # With 64 bits, rounding in larger batches cannot change a choice.
-        model.body = Qwen3Model(config).double().eval()
+        model.body = body.double().eval()
         model.audio = torch.randn(higgs.BOOKS * higgs.ENTRIES, 64).double() * 0.3
         model.audio[higgs.END] *= 6  # So that some lines end before their limit.
         model.offsets = torch.arange(higgs.BOOKS) * higgs.ENTRIES
@@ -118,6 +119,52 @@ class RunTests(unittest.TestCase):
             yield failures
         finally:
             hook.remove()
+
+    def states(self, memory):
+        """Return what the model says after prompts and frames that are given."""
+        import torch
+
+        passages = [
+            self.model.start(line, memory, i) for i, line in enumerate(self.lines[:3])
+        ]
+        states = [p.state for p in passages]
+        for count in (3, 3, 3, 1):  # One passage alone needs no mask.
+            for passage in passages[:count]:
+                row = self.lines[0].recording[len(passage.rows)]
+                passage.add(row, int(row[0]))
+            self.model.step(passages[:count], memory)
+            states += [p.state for p in passages[:count]]
+        return torch.stack(states)
+
+    def test_attention_equals_that_of_transformers(self):
+        import torch
+
+        config, states = self.model.body.config, []
+        self.assertEqual(config._attn_implementation, "libris")
+        for name in ("libris", "sdpa"):
+            config._attn_implementation = name
+            states.append(self.states(higgs.Memory(config, self.model.audio)))
+        torch.testing.assert_close(*states)
+
+    def test_memory_keeps_32_bits_in_16(self):
+        import torch
+
+        model, config = self.model, self.model.body.config
+        for given, kept in (
+            (torch.float64, torch.float64),
+            (torch.float32, torch.float16),
+            (torch.bfloat16, torch.bfloat16),
+        ):
+            with self.subTest(given):
+                model.body.to(given)
+                model.audio = model.audio.to(given)
+                memory = higgs.Memory(config, model.audio)
+                states = self.states(memory)
+                self.assertEqual({layer.dtype for layer in memory.layers}, {kept})
+                # A memory of 64 bits rounds none of these.
+                exact = self.states(higgs.Memory(config, model.audio.double()))
+                limit = 1e-4 if given != kept else 0
+                torch.testing.assert_close(states, exact, rtol=0, atol=limit)
 
     def test_memory_holds_all_that_was_said(self):
         import torch
