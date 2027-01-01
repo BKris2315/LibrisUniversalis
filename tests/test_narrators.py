@@ -2,6 +2,7 @@ import inspect
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -9,6 +10,8 @@ import wave
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 import numpy as np
 
@@ -205,6 +208,22 @@ class VoiceReference:
         ):
             self.copy("good.mp3")
 
+    def test_finished_parts(self):
+        script, events = self.root / "worker.py", []
+        sent = ["progress", "a"], ["finished", ""], ["progress", "b"], ["finished", ""]
+        script.write_text(
+            "\n".join(
+                f"print({json.dumps({'narrator': message})!r})"
+                for message in (*sent, ["result", None])
+            )
+        )
+        with patch.object(narrators, "__file__", str(script)):
+            answer = narrators.ask(
+                "", {}, events.append, lambda: events.append("finished")
+            )
+        self.assertIsNone(answer)
+        self.assertEqual(events, ["a", "finished", "b", "finished"])
+
     def test_engines_can_be_imported_by_the_script(self):
         # An unknown engine ends the request before any model is loaded.
         request = dict(engine="none", name="A", text="", lang="hu", out="")
@@ -244,8 +263,8 @@ class FakeEngine:
 
     def read(self, texts, voice, lang):
         self.calls.append((list(texts), voice, lang))
-        for _ in texts:
-            yield np.full(100, 0.5), 100
+        for i in range(1, len(texts) + 1):
+            yield np.full(100, i / 10), 100
 
 
 class WorkerTests(VoiceCase):
@@ -269,14 +288,17 @@ class WorkerTests(VoiceCase):
 
     def request(self, **request):
         """Return the answer, its kind and the messages before it."""
-        if request["action"] != "record":
+        kinds = {"progress"}
+        if request["action"] == "record":
+            kinds.add("finished")
+        else:
             request["out"] = str(self.root)
         with patch.object(sys, "stdout", io.StringIO()) as out:
             narrators.main(request)
         lines = [json.loads(line)["narrator"] for line in out.getvalue().splitlines()]
         kind, answer = lines.pop()
-        self.assertEqual({k for k, _ in lines} - {"progress"}, set())
-        return kind, answer, [text for _, text in lines]
+        self.assertLessEqual({k for k, _ in lines}, kinds)
+        return kind, answer, [text or k for k, text in lines]
 
     def test_design(self):
         kind, paths, messages = self.request(
@@ -311,47 +333,134 @@ class WorkerTests(VoiceCase):
         self.assertEqual(kind, "error")
         self.assertIn("Omni is not installed", text)
 
-    def test_record(self):
-        lines = ["Egy kettő.", "Három."]
-        source, target = self.root / "lines.json", self.root / "chapter.wav"
-        source.write_text(json.dumps(lines), encoding="utf-8")
+    def chapters(self):
+        """Stand in for Book2Speech. Return a request and the audio files."""
 
         class Writer:
             def __init__(self):
-                self.seconds = 0
+                self.parts = []
 
             def append(self, data, rate):
-                start, self.seconds = self.seconds, self.seconds + len(data) / rate
-                return start, self.seconds
+                self.parts.append(data[0])
+                return len(self.parts) - 1, len(self.parts)
 
             def export(self, path):
-                path.write_text(f"{self.seconds} seconds")
+                path.write_text(json.dumps(self.parts))
 
             def close(self):
                 pass
 
-        request = dict(action="record", engine="omni", lang="hu")
-        request |= {"source": str(source), "target": str(target)}
-        self.listener.prepare.side_effect = RuntimeError("no network")
-        with modules(
+        fakes = modules(
             src={},
             src__audio={"ChapterWriter": Writer},
-            src__chaptering={"split_for_tts": lambda text, size, flexible: lines},
+            src__chaptering={
+                "split_for_tts": lambda text, size, flexible: re.findall(
+                    r"[^ .][^.]+\.", text
+                )
+            },
+        )
+        fakes.start()
+        self.addCleanup(fakes.stop)
+        targets = [self.root / f"{name}.wav" for name in "abc"]
+        lines = ["Egy kettő.", "Három."], ["Négy."], ["Öt. Hat", "hét."]
+        source = self.root / "lines.json"
+        work = [(str(target), part) for target, part in zip(targets, lines)]
+        source.write_text(json.dumps(work), encoding="utf-8")
+        return dict(engine="omni", lang="hu", source=str(source)), targets
+
+    def test_record(self):
+        request, targets = self.chapters()
+        request["action"] = "record"
+        self.listener.prepare.side_effect = RuntimeError("no network")
+        # Without a voice the first one serves.
+        kind, answer, messages = self.request(**request, voice="")
+        self.assertEqual((kind, answer), ("result", None))
+        texts = ["Egy kettő.", "Három.", "Négy.", "Öt.", "Hat hét."]
+        self.assertEqual(self.engine.calls, [(texts, "female", "hu")])
+        self.assertEqual(
+            [json.loads(target.read_bytes()) for target in targets],
+            [[0.1, 0.2], [0.3], [0.4, 0.5]],
+        )
+        for target, places in zip(
+            targets,
+            (
+                [[0, 0], [0, 1], [1, 0]],
+                [[0, 0]],
+                [[0, 0], [0, 1], [1, 0]],
+            ),
         ):
-            # Without a voice the first one serves.
-            kind, path, messages = self.request(**request, voice="")
-            self.assertEqual((kind, path), ("result", str(target)))
-            self.assertEqual(self.engine.calls, [(lines, "female", "hu")])
-            self.assertEqual(target.read_text(), "2.0 seconds")
             times = json.loads(target.with_suffix(".json").read_bytes())
-            self.assertEqual([t[1:3] for t in times], [[0, 0], [0, 1], [1, 0]])
-            self.assertEqual([times[0][0], *times[2][::3]], [0, 1, 2])
-            self.assertEqual(messages[-2:], ["chunk 1 of 2", "chunk 2 of 2"])
-            self.assertTrue(any("without it" in text for text in messages))
-            self.request(**request, voice="@Ági")
-            self.assertEqual(self.engine.calls[-1][1], "@Ági")
+            self.assertEqual([t[1:3] for t in times], places)
+            # The time starts again with each chapter.
+            self.assertEqual(times[0][0], 0)
+            self.assertEqual(times[-1][3], len(json.loads(target.read_bytes())))
+        self.assertEqual(
+            messages[-8:],
+            [
+                "chunk 1 of 2",
+                "chunk 2 of 2",
+                "finished",
+                "chunk 1 of 1",
+                "finished",
+                "chunk 1 of 2",
+                "chunk 2 of 2",
+                "finished",
+            ],
+        )
+        self.assertTrue(any("without it" in text for text in messages))
+        self.request(**request, voice="@Ági")
+        self.assertEqual(self.engine.calls[-1][1], "@Ági")
         self.engine.ready = False
         self.assertEqual(self.request(**request, voice="")[0], "error")
+
+    def test_chapter_is_finished_when_its_files_exist(self):
+        request, targets = self.chapters()
+        finished = []
+
+        def report(text, kind="progress"):
+            files = [
+                t for t in targets if t.exists() and t.with_suffix(".json").exists()
+            ]
+            if kind == "finished":
+                finished.append(files)
+            elif text.startswith("chunk"):
+                self.assertEqual(len(files), len(finished))
+
+        self.assertIsNone(narrators.record(report, voice="", **request))
+        self.assertEqual(finished, [targets[:1], targets[:2], targets])
+
+    def test_kokoro_records_one_chapter(self):
+        target = self.chapters()[1][0]
+        source = self.root / "chapter.json"
+        source.write_text(json.dumps(["Egy kettő.", "Három."]), encoding="utf-8")
+
+        def speech(pipeline, text, voice, speed):
+            words = text.strip(".").split()
+            marks = [(word, i / 4, (i + 1) / 4) for i, word in enumerate(words)]
+            return np.full(100, len(words) / 10), marks
+
+        def load(voice, lang_code):
+            self.assertEqual((voice, lang_code), ("ef_dora", "e"))
+            return MagicMock()
+
+        with (
+            modules(
+                src__tts_engines={"KokoroEngine": load},
+                torch={
+                    "set_num_threads": lambda count: None,
+                    "get_num_threads": lambda: 8,
+                },
+            ),
+            patch.object(timed_speech, "speech", speech),
+            patch.object(sys, "stdout", io.StringIO()) as out,
+        ):
+            timed_speech.main(str(source), str(target), "ef_dora", "e")
+        self.assertEqual(out.getvalue().splitlines(), ["chunk 1 of 2", "chunk 2 of 2"])
+        self.assertEqual(json.loads(target.read_bytes()), [0.2, 0.1])
+        self.assertEqual(
+            json.loads(target.with_suffix(".json").read_bytes()),
+            [[0, 0, 0, 0.25], [0.25, 0, 1, 0.5], [1, 1, 0, 1.25]],
+        )
 
     def test_errors(self):
         for error, message in (
@@ -375,36 +484,70 @@ class AudiobookTests(LibraryCase):
         super().setUp()
         self.clip = self.root / "take.wav"
         self.clip.write_text("first")
+        self.broken = None
         narrators.save("Ági", self.clip, "- Jó estét!", "hu")
 
-    def narrate(self, voice="", engine="omnivoice", lang="en"):
-        """Return the request to the speech models, or None if the audio existed."""
-        requests = []
+    def ask(self, program, request, progress, finished):
+        """Stand in for the speech models and check the form of the request."""
+        arguments = dict(request)
+        action = narrators.ACTIONS[arguments.pop("action")]
+        inspect.signature(action).bind(progress, **arguments)
+        self.assertIn(request["engine"], engines.ENGINES)
+        chapters = json.loads(Path(request["source"]).read_bytes())
+        self.requests.append((request, [lines for _, lines in chapters]))
+        progress("loading")
+        for target, lines in chapters:
+            if lines == self.broken:
+                raise RuntimeError("Broken")
+            progress("chunk 1 of 1")
+            Path(target).write_text(lines[0])
+            times = [[0, 0, 0, len(lines[0])]]
+            Path(target).with_suffix(".json").write_text(json.dumps(times))
+            finished()
 
-        def ask(program, request, progress):
-            arguments = dict(request)
-            action = narrators.ACTIONS[arguments.pop("action")]
-            inspect.signature(action).bind(progress, **arguments)
-            self.assertIn(request["engine"], engines.ENGINES)
-            self.assertEqual(
-                json.loads(Path(request["source"]).read_bytes()), ["Hello."]
-            )
-            target = Path(request["target"])
-            target.write_bytes(b"audio")
-            target.with_suffix(".json").write_text("[[0, 0, 0, 1]]")
-            requests.append(request)
+    def narrate(self, voice="", engine="omnivoice", lang="en", selected=None):
+        """Return the request to the speech models, or None if the audio existed."""
+        self.requests, self.messages, self.finished = [], [], []
+
+        def finished():
+            self.finished.append([bool(c["audio"]) for c in self.book["chapters"]])
 
         with (
-            patch.object(narrators, "ask", ask),
+            patch.object(narrators, "ask", self.ask),
             patch.object(catalog.subprocess, "run", side_effect=AssertionError),
         ):
             catalog.generate(
-                self.book, lang, "book2speech", engine, voice, lambda m: None
+                self.book,
+                lang,
+                "book2speech",
+                engine,
+                voice,
+                self.messages.append,
+                selected,
+                finished,
             )
-        return requests[0] if requests else None
+        self.assertLessEqual(len(self.requests), 1)
+        return self.requests[0][0] if self.requests else None
 
     def audio(self, lang="en"):
         return self.book["chapters"][0]["audio"][lang]
+
+    def split(self, *texts):
+        """Give the book a chapter for each of these texts."""
+        self.book["chapters"] = [
+            {"title": text, "rows": [[text, "", True]], "audio": {}} for text in texts
+        ]
+
+    def check_audio(self, *texts):
+        """Each of the first chapters has its own recording, and no other has one."""
+        for i, chapter in enumerate(self.book["chapters"]):
+            if i >= len(texts):
+                self.assertEqual(chapter["audio"], {})
+                self.assertEqual(chapter.get("timings", {}), {})
+                continue
+            path = Path(url2pathname(urlsplit(chapter["audio"]["en"]).path))
+            self.assertEqual(path.read_text(), texts[i])
+            self.assertEqual(chapter["timings"]["en"], [[0, 0, 0, len(texts[i])]])
 
     def test_saved_narrator(self):
         self.assertEqual(self.narrate("@Ági")["voice"], "@Ági")
@@ -433,11 +576,59 @@ class AudiobookTests(LibraryCase):
                         [key, voice, "en"],
                     )
                     timings = self.book["chapters"][0]["timings"]
-                    self.assertEqual(timings["en"], [[0, 0, 0, 1]])
+                    self.assertEqual(timings["en"], [[0, 0, 0, 6]])
                     self.assertIsNone(self.narrate(voice, engine))
                     files.add(self.audio())
         self.assertEqual(len(files), 2 * len(catalog.ENGINES))
         self.assertEqual(self.narrate(lang="pt-br")["lang"], "pt")
+
+    def test_missing_chapters_are_one_request(self):
+        texts = "One.", "Two two.", "Three.", "Four four."
+        self.split(*texts)
+        self.narrate(selected={1})
+        self.assertEqual([lines for _, lines in self.requests], [[["Two two."]]])
+        self.assertEqual(self.finished, [[False, True, False, False]])
+        self.split(*texts)  # Only the files are left.
+        self.narrate()
+        self.assertEqual(
+            [lines for _, lines in self.requests],
+            [[["One."], ["Three."], ["Four four."]]],
+        )
+        self.assertEqual(
+            self.messages[1:],
+            [
+                "Chapter 1 · loading",
+                *(f"Chapter {number} · chunk 1 of 1" for number in (1, 3, 4)),
+            ],
+        )
+        # The recorded one needs no waiting.
+        self.assertEqual(
+            self.finished,
+            [
+                [False, True, False, False],
+                [True, True, False, False],
+                [True, True, True, False],
+                [True] * 4,
+            ],
+        )
+        self.check_audio(*texts)
+        self.assertIsNone(self.narrate())
+        self.assertEqual(len(self.finished), 4)
+
+    def test_finished_chapters_are_kept_after_a_failure(self):
+        texts = "One.", "Two two.", "Three."
+        self.split(*texts)
+        self.broken = ["Two two."]
+        with self.assertRaisesRegex(RuntimeError, "^Broken$"):
+            self.narrate()
+        self.assertEqual(self.finished, [[True, False, False]])
+        self.check_audio("One.")
+        self.broken = None
+        self.narrate()
+        self.assertEqual(
+            [lines for _, lines in self.requests], [[["Two two."], ["Three."]]]
+        )
+        self.check_audio(*texts)
 
 
 class PageTests(WindowCase):

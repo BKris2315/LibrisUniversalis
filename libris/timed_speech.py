@@ -268,11 +268,18 @@ def speech(
     return np.concatenate(samples), marks
 
 
+def split(lines: Sequence[str], size: int) -> list[str]:
+    """Return the passages of a chapter, with about ``size`` characters each."""
+    from src.chaptering import split_for_tts
+
+    return split_for_tts(" ".join(lines), size, flexible=True)
+
+
 def render(
     lines: Sequence[str],
     target: Path,
-    say: Callable[[Sequence[str]], Iterable[tuple[np.ndarray, int, list[Mark]]]],
-    size: int,
+    passages: Iterator[tuple[np.ndarray, int, list[Mark]]],
+    count: int,
     report: Callable[[str], object],
 ) -> None:
     """Write one chapter recording and a JSON file with its word times.
@@ -280,19 +287,17 @@ def render(
     Args:
         lines: The paragraphs or sentences of the chapter.
         target: The audio file. The word times go beside it.
-        say: Returns the samples, sampling rate and word times of each passage.
-        size: Usual length of a passage in characters.
+        passages: The samples, sampling rate and word times of each passage. Those
+            of the next chapter may follow.
+        count: How many passages the chapter has.
         report: Receives a message before each passage.
     """
     from src.audio import ChapterWriter
-    from src.chaptering import split_for_tts
 
     spoken: list[Mark] = []
-    chunks = split_for_tts(" ".join(lines), size, flexible=True)
     with closing(ChapterWriter()) as writer:
-        passages = iter(say(chunks))
-        for i in range(1, len(chunks) + 1):
-            report(f"chunk {i} of {len(chunks)}")
+        for i in range(1, count + 1):
+            report(f"chunk {i} of {count}")
             data, rate, marks = next(passages)
             start, end = writer.append(data, rate)
             spoken.extend(
@@ -315,13 +320,19 @@ def main(source: str, target: str, voice: str, code: str) -> None:
     torch.set_num_threads(min(4, torch.get_num_threads()))
     engine = KokoroEngine(voice=voice, lang_code=code)
 
-    def say(texts: Sequence[str]) -> Iterator[tuple[np.ndarray, int, list[Mark]]]:
-        for text in texts:
-            data, marks = speech(engine.pipeline, text, engine.voice, engine.speed)
-            yield data, RATE, marks
+    def say(text: str) -> tuple[np.ndarray, int, list[Mark]]:
+        data, marks = speech(engine.pipeline, text, engine.voice, engine.speed)
+        return data, RATE, marks
 
     lines = json.loads(Path(source).read_bytes())
-    render(lines, Path(target), say, 450, lambda text: print(text, flush=True))
+    texts = split(lines, 450)
+    render(
+        lines,
+        Path(target),
+        map(say, texts),
+        len(texts),
+        lambda text: print(text, flush=True),
+    )
 
 
 if __name__ == "__main__":

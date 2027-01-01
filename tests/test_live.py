@@ -52,6 +52,19 @@ class SpeechCase(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return server
 
+    def post(self, server, path, data=None, **headers):
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, 5)
+        self.addCleanup(connection.close)
+        body = data if isinstance(data, bytes) else json.dumps(data).encode()
+        connection.request(
+            "POST",
+            path,
+            body if data is not None else None,
+            {"Origin": "null", "X-Libris-Key": server.key, **headers},
+        )
+        response = connection.getresponse()
+        return response.status, response.read()
+
 
 class CacheTests(SpeechCase):
     def test_voices(self):
@@ -128,19 +141,6 @@ class CacheTests(SpeechCase):
 
 
 class ServerTests(SpeechCase):
-    def post(self, server, path, data=None, **headers):
-        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, 5)
-        self.addCleanup(connection.close)
-        body = data if isinstance(data, bytes) else json.dumps(data).encode()
-        connection.request(
-            "POST",
-            path,
-            body if data is not None else None,
-            {"Origin": "null", "X-Libris-Key": server.key, **headers},
-        )
-        response = connection.getresponse()
-        return response.status, response.read()
-
     def test_requests(self):
         server = self.serve()
         with patch.object(live, "narrate", return_value=b"{}") as narrate:
@@ -163,6 +163,22 @@ class ServerTests(SpeechCase):
                 {"text": "x" * 501, "voice": "ef_dora"},
                 {"text": "Hola", "voice": "../ef_dora"},
                 {"text": "Hola", "voice": ["ef_dora"]},
+                *(
+                    {"text": "Hola", "voice": "ef_dora", **extra}
+                    for extra in (
+                        {"next": None},
+                        {"next": 5},
+                        {"next": "Adiós"},
+                        {"next": {"Adiós": 1}},
+                        {"next": ["Adiós", ""]},
+                        {"next": ["Adiós", 5]},
+                        {"next": ["x" * 501]},
+                        {"next": ["Adiós"] * 20},
+                        {"rate": None},
+                        {"rate": "fast"},
+                        {"more": "x" * 65536},
+                    )
+                ),
             ):
                 with self.subTest(data=data):
                     self.assertEqual(self.post(server, "/speak", data)[0], 400)
@@ -173,6 +189,10 @@ class ServerTests(SpeechCase):
             self.assertEqual(
                 narrate.call_args.args[:4], ("Hola", "ef_dora", "es", True)
             )
+            # The longest request, of which Kokoro needs only the first passage.
+            data |= {"next": ["本" * 500] * 19, "rate": 1.5}
+            self.assertEqual(self.post(server, "/speak", data)[0], 200)
+            narrate.assert_called_once()
             narrate.side_effect = RuntimeError(live.EXTRAS["j"])
             status, body = self.post(
                 server, "/speak", {"text": "本", "voice": "jf_alpha"}
@@ -396,7 +416,7 @@ class PlaybackTests(SpeechCase):
 
     def test_voices_and_prefetch(self):
         self.seconds = 60
-        page, (first, second) = self.open(16, 2)
+        page, (first, second) = self.open(16, 12)
         self.assertNotIn("test-key", page.url)
         self.assertEqual(page.input_value("#language"), "es")
         options = "options => options.map(o => o.value)"
@@ -421,17 +441,19 @@ class PlaybackTests(SpeechCase):
         # Near the end of a chapter, the next one is prepared as well.
         page.evaluate("jump(15,true)")
         page.wait_for_function("liveJob?.ready[1] && !liveJob.filling")
-        self.assertIn(second[0], self.spoken)
+        last = page.evaluate("passages(1,15).map(b => b.text.trim())")
+        self.assertEqual(self.spoken[11:], [*last, *second][:11])
         self.assertEqual(page.evaluate("position.chapter"), 0)
         page.select_option("#language", "hu")
         voices = page.eval_on_selector_all("#voice option", options)
         self.assertFalse([v for v in voices if v.startswith("live:")])
         self.assertEqual(self.errors, [])
 
-    def cut(self, page, *rows):
+    def cut(self, page, *rows, several=False):
         """Return the passages of a text, and check that no word is lost."""
         blocks = page.evaluate(
-            "rows => passages(0,0,rows)", [[row, "", True] for row in rows]
+            "([rows,several]) => passages(0,0,rows,several)",
+            [[[row, "", True] for row in rows], several],
         )
         words = [timed_speech.WORD.findall(row) for row in rows]
         self.assertEqual(
@@ -547,7 +569,7 @@ class PlaybackTests(SpeechCase):
         # Poll without delay. Waiting must not use up the two attempts.
         page.evaluate("""() => {
           const timer=setTimeout;
-          window.setTimeout=(f,ms)=>timer(f,ms===2000 ? 20 : ms);
+          window.setTimeout=(f,ms)=>timer(f,ms===500 ? 20 : ms);
         }""")
         page.click("#speak")
         page.wait_for_function(
@@ -581,6 +603,115 @@ class PlaybackTests(SpeechCase):
         page.reload()
         page.wait_for_selector(".word")
         self.assertEqual(page.evaluate("state.presets.hu"), "zonos:Ági")
+        self.assertEqual(self.errors, [])
+
+    def offer_several(self):
+        """Offer an engine that speaks passages at once. Keep what the page asks."""
+        from tests.test_engines import FakeEngine
+
+        engine = FakeEngine("chorus")
+        engine.several = True
+        self.patch(live, "ENGINES", {"chorus": engine})
+        self.waits = {}
+
+        def passage(texts, voice, lang, quick, silent, rate, gone):
+            self.requests.append((texts, quick, silent, rate))
+            self.assertEqual((voice, lang), ("chorus:any", "hu"))
+            if texts[0] in self.waits:
+                raise live.Later(self.waits[texts[0]])
+            return narration(self.durations.get(texts[0], self.seconds))
+
+        self.patch(live.QUEUE, "passage", passage)
+
+    def more_requests(self, page):
+        """Let the page ask a few more times."""
+        count = len(self.requests) + 5
+        for _ in range(500):
+            if len(self.requests) >= count:
+                return
+            page.wait_for_timeout(10)
+        self.fail("The page has stopped asking")
+
+    def test_engine_that_speaks_several_passages_at_once(self):
+        self.offer_several()
+        self.seconds = 60
+        page, _ = self.open(16, 12)
+        # Sentences, so that the passages can grow.
+        page.evaluate("""() => {
+          for(const c of book.chapters) for(const row of c.rows)
+            row[0]=row[0].toUpperCase().replace(/([49]) /g,"$1. ");
+        }""")
+        several = "passages(0,0,c.rows,true).map(b => b.text.trim())"
+        first, second = page.evaluate(f"book.chapters.map(c => {several})")
+        last = page.evaluate("passages(0,15,chapter.rows,true).map(b => b.text.trim())")
+        for start, queue, rate in (
+            ("$('#speak').click()", first, 1),
+            # Near the end of a chapter, the next one belongs to it as well.
+            ("jump(15,true)", [*last, *second], 1.5),
+        ):
+            with self.subTest(start):
+                self.requests.clear()
+                page.select_option("#rate", str(rate))
+                page.evaluate(start)
+                page.wait_for_function("liveJob?.ready[1] && !liveJob.filling")
+                texts, quick, silent, rates = zip(*self.requests)
+                # Each request names all that should be ready behind the first one.
+                self.assertEqual(list(texts), [queue[i:11] for i in range(11)])
+                self.assertEqual(silent, (True,) + (False,) * 10)
+                self.assertEqual(set(rates), {rate})
+                self.assertEqual(list(quick), sorted(quick, reverse=True))
+                # Speed matters until a minute is ready, at 15 letters a second.
+                hurry = sum(quick)
+                before, after = (
+                    len(" ".join(queue[:count])) for count in (hurry - 1, hurry)
+                )
+                self.assertLess(before, 900 * rate)
+                self.assertGreaterEqual(after, 900 * rate)
+        self.assertEqual(self.errors, [])
+
+    def test_passages_grow_slower_if_spoken_at_once(self):
+        page, _ = self.open(1)
+        row = "Anna elindult a hegyek felé. " * 200
+        usual, several = (
+            [len(text) for text in self.cut(page, row, several=x)]
+            for x in (False, True)
+        )
+        self.assertLess(several[0], 150)
+        self.assertEqual(several[:9], sorted(several[:9]))
+        for small, large in zip(several[1:8], usual[1:]):
+            self.assertLess(small, large)
+        self.assertEqual(max(several), max(usual))
+
+    def test_wait_is_only_mentioned_while_nothing_plays(self):
+        self.offer_several()
+        page, _ = self.open(2)
+        first, second = page.evaluate(
+            "passages(0,0,chapter.rows,true).map(b => b.text.trim())"
+        )[:2]
+        self.waits = {first: "First later", second: "Second later"}
+        self.durations = {first: 1.5}
+        page.evaluate("""() => {
+          const timer=setTimeout;
+          window.setTimeout=(f,ms)=>timer(f,ms===500 ? 20 : ms);
+        }""")
+        says = "text => document.querySelector('#status').textContent===text"
+        page.click("#speak")
+        page.wait_for_function(says, arg="First later")
+        self.assertEqual(page.evaluate("played"), [])
+        del self.waits[first]
+        page.wait_for_function("played.length && !liveJob.waiting")
+        self.more_requests(page)
+        self.assertRegex(page.inner_text("#status"), r"^Chorus · 1 / \d+$")
+        # Playback arrives at the second passage and has to stop.
+        page.wait_for_function(says, arg="Second later")
+        self.more_requests(page)
+        self.assertEqual(page.evaluate("liveJob.index"), 1)
+        silent = [request[2] for request in self.requests if request[0][0] == second]
+        self.assertEqual(silent, sorted(silent))
+        self.assertEqual(set(silent), {False, True})
+        del self.waits[second]
+        page.wait_for_function("played.length>=2")
+        self.assertEqual(page.evaluate("played.slice(0,2)"), [first, second])
         self.assertEqual(self.errors, [])
 
     def test_kokoro_comes_first_in_its_languages(self):

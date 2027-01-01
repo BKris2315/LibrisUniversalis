@@ -403,7 +403,7 @@ class FakeHiggs:
 
     def __init__(self):
         self.calls, self.hooks = [], []
-        self.said, self.most = [], 0
+        self.said, self.most, self.pace = [], 0, 0.0
 
     register_forward_pre_hook = FakeModel.register_forward_pre_hook
 
@@ -426,7 +426,8 @@ class FakeHiggs:
         going = []
         while True:
             while len(going) < width and (line := following()):
-                going.append(line)
+                if not line.gone():
+                    going.append(line)
             if not going:
                 return
             self.most = max(self.most, len(going))
@@ -441,6 +442,24 @@ class FakeHiggs:
     def line(self, samples):
         """Return the line that a sound belongs to."""
         return self.said[round(samples.max() * 100) - 1]
+
+
+class Wish(engines.Task):
+    """A passage for a listener who may be in a hurry or leave after a take."""
+
+    def __init__(self, text, hurry=False, patience=9):
+        super().__init__(text)
+        self.hurry, self.patience = hurry, patience
+        self.takes = []
+
+    def gone(self):
+        return len(self.takes) >= self.patience
+
+    def quick(self):
+        return self.hurry
+
+    def spoken(self, final):
+        self.takes.append(final)
 
 
 class HiggsTests(EngineCase):
@@ -482,20 +501,31 @@ class HiggsTests(EngineCase):
             self.speak(gone=lambda: True)
         self.assertEqual(self.model.hooks, [])
 
-    def read(self, texts, hear):
-        """Read in another thread, so that waiting forever is only a failure."""
+    def collect(self, speak, hear):
+        """Return all that an engine yields.
+
+        It works in another thread, so that waiting forever is only a failure.
+        """
         engine, result = engines.HiggsVoice(), Future()
         engine.__dict__["model"] = self.model
         self.patch(engines.LISTENER, "hear", hear)
 
         def work():
             try:
-                result.set_result(list(engine.read(texts, "narrator", "hu")))
+                result.set_result(list(speak(engine)))
             except Exception as exc:
                 result.set_exception(exc)
 
         threading.Thread(target=work, daemon=True).start()
         return result.result(10)
+
+    def read(self, texts, hear):
+        return self.collect(lambda e: e.read(texts, "narrator", "hu"), hear)
+
+    def together(self, following, hear, *longest):
+        return self.collect(
+            lambda e: e.together(following, "narrator", "hu", *longest), hear
+        )
 
     def test_chapter_is_read_in_order(self):
         # What is heard in each take, and the seed of the one to keep.
@@ -537,6 +567,97 @@ class HiggsTests(EngineCase):
             {(line.recording, line.words) for line in self.model.said},
             {("codes of 200", narrators.SAMPLES["hu"])},
         )
+
+    def test_moods_are_chosen_a_little_ahead(self):
+        tags = engines.HiggsVoice.TAGS
+        moods = [*tags, "calm"] * 2
+        texts = [f"{mood} {letter}" for mood, letter in zip(moods, "abcdefghijkl")]
+        self.ask.side_effect = lambda text, choices: text.split()[0]
+        ahead, run = [], self.model.run
+
+        def slowly(following, width, columns):
+            def patient():
+                line = following()
+                time.sleep(0.01)  # Enough to choose the moods of all texts.
+                ahead.append(self.ask.call_count - len(ahead) - 1)
+                return line
+
+            return run(patient, width, columns)
+
+        self.model.run = slowly
+        takes = self.read(texts, lambda samples, rate, lang: None)
+        self.assertEqual(
+            [self.model.line(samples).text for samples, _ in takes],
+            [tags.get(mood, "") + text for mood, text in zip(moods, texts)],
+        )
+        self.assertEqual(self.ask.call_count, len(texts))
+        # Three are said at once.
+        self.assertEqual(max(ahead), 3)
+
+    def test_tasks_learn_of_their_takes(self):
+        # What is heard in each take, and whether it was the last one.
+        cases = (
+            (Wish("az első"), ["az első"], [True]),
+            (Wish("a második"), ["a má", "a második"], [False, True]),
+            (Wish("a harmadik"), ["a har", ""], [False, True]),
+            (Wish("a negyedik", patience=0), [], []),
+            (Wish("az ötödik", patience=1), ["az ö"], [False]),
+            # There is no time to listen to it or to choose a mood.
+            (Wish("a hatodik", hurry=True), [], [True]),
+            (Wish("a hetedik"), [], []),
+        )
+        early, late = cases[3][0], cases[6][0]
+        late.gone = lambda: late.line is not None  # As soon as the model has it.
+        heard = {task.text: takes for task, takes, _ in cases}
+
+        def hear(samples, rate, lang):
+            line = self.model.line(samples)
+            return heard[line.text][line.seed - 1]
+
+        waiting = iter([task for task, _, _ in cases])
+        done = self.together(lambda: next(waiting, None), hear, "a második")
+        finished = [task for task, _, takes in cases if takes[-1:] == [True]]
+        self.assertCountEqual(done, finished)
+        for task, _, takes in cases:
+            with self.subTest(task.text):
+                self.assertEqual(task.takes, takes)
+                self.assertEqual(
+                    [line.seed for line in self.model.said if line.text == task.text],
+                    list(range(1, len(takes) + 1)),
+                )
+        kept = [self.model.line(task.best[1]).seed for task in finished]
+        self.assertEqual(kept, [1, 2, 1, 1])
+        self.assertIsNone(early.line)
+        self.assertNotIn(
+            "a hatodik", [call.args[0] for call in self.ask.call_args_list]
+        )
+
+    def test_tasks_may_arrive_later(self):
+        first, second = Wish("az első"), Wish("a második")
+        waiting = [first]
+        # The listener asks for more after the first passage.
+        first.spoken = lambda final: waiting.append(second)
+        done = self.together(
+            lambda: waiting.pop() if waiting else None,
+            lambda samples, rate, lang: None,
+            "az első",
+        )
+        self.assertEqual(done, [first, second])
+
+    def test_room_for_longer_passages_to_come(self):
+        columns = []
+        for seconds in (0, 30):
+            waiting = iter([Wish("Szia.")])
+            self.together(
+                lambda: next(waiting, None),
+                lambda samples, rate, lang: None,
+                "Szia.",
+                seconds,
+            )
+            columns.append(self.model.columns)
+        # A second has 25 frames.
+        self.assertGreaterEqual(columns[1], 30 * 25)
+        self.assertLess(columns[0], 30 * 25)
 
     def test_nothing_to_read(self):
         self.assertEqual(self.read([], MagicMock()), [])
@@ -872,6 +993,7 @@ class WorkerTests(EngineCase):
         self.omni.suitable = False
         self.zonos.ready = False
         self.zonos.languages = frozenset({"hu", "de"})
+        self.zonos.several = True
         offer = live.offer()
         self.assertRegex(offer, r"^[\w-]+$")
         first, second = json.loads(
@@ -882,6 +1004,7 @@ class WorkerTests(EngineCase):
             ("Zonos", ["de", "hu"], "1 GB"),
         )
         self.assertEqual((second["langs"], second["download"]), (None, ""))
+        self.assertEqual((first["several"], second["several"]), (True, False))
         self.assertEqual(
             {voice: info["lang"] for voice, info in second["voices"].items()},
             {"omni:any": "", "omni:@Ági": "hu"},
@@ -929,6 +1052,306 @@ class WorkerTests(EngineCase):
             self.assertTrue(stopped.wait(5))
             with live.LOCK:
                 reply.assert_not_called()
+
+
+class Chorus(FakeEngine):
+    """Speak all passages at once, except for those that the test holds back."""
+
+    several = True
+
+    def __init__(self):
+        super().__init__("chorus")
+        self.pace, self.calls, self.seconds = 0.0, 0, 0.01
+        self.said, self.going = [], []
+        self.held, self.flawed = set(), set()
+
+    def together(self, following, voice, lang, longest, seconds=0):
+        self.calls += 1
+        self.going = []
+        self.model = SimpleNamespace(pace=self.pace)
+        while True:
+            if self.error:
+                raise self.error
+            while task := following():
+                if not task.gone():
+                    task.line = SimpleNamespace(frames=0)
+                    self.said.append(task.text)
+                    self.going.append(task)
+            self.going = [task for task in self.going if not task.gone()]
+            if not self.going:
+                return
+            for task in list(self.going):
+                flawed = task.text in self.flawed
+                if task.text in self.held or (flawed and task.best):
+                    continue
+                samples = round(self.seconds * live.RATE)
+                task.best = 0.0, np.full(samples, 0.25 if flawed else 0.5)
+                task.spoken(not flawed)
+                if not flawed:
+                    self.going.remove(task)
+                    yield task
+            time.sleep(0.001)
+
+
+class QueueTests(EngineCase):
+    def setUp(self):
+        super().setUp()
+        self.engine, self.omni = Chorus(), FakeEngine("omni")
+        self.patch(live, "ENGINES", {"chorus": self.engine, "omni": self.omni})
+        self.queue = live.Queue()
+        self.patch(live, "QUEUE", self.queue)
+        self.addCleanup(self.rest)
+        self.addCleanup(self.queue.clear)
+
+    def rest(self):
+        """Wait until the worker thread has ended."""
+        if thread := self.queue.thread:
+            thread.join(5)
+        self.assertIsNone(self.queue.thread)
+        self.assertFalse(live.LOCK.locked())
+
+    def until(self, condition):
+        """Wait for the worker thread."""
+        end = time.monotonic() + 5
+        while not condition():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.001)
+
+    def request(self, *texts, voice="chorus:any", quick=False, silent=False, rate=1):
+        return self.queue.passage(texts, voice, "hu", quick, silent, rate)
+
+    def later(self, *texts, **options):
+        """Return the message of a request that is not answered in time."""
+        with (
+            patch.object(live.Queue, "PATIENCE", 0.02),
+            self.assertRaises(live.Later) as caught,
+        ):
+            self.request(*texts, **options)
+        return str(caught.exception)
+
+    def stored(self, *texts):
+        return [bool(live.recall(text, "chorus:any", "hu")) for text in texts]
+
+    def test_passages_are_spoken_at_once(self):
+        self.engine.held = {"b", "c"}
+        speech = json.loads(self.request("a", "b", "c"))
+        self.assertTrue(base64.b64decode(speech["audio"]).startswith(b"RIFF"))
+        self.assertEqual([word[1:3] for word in speech["words"]], [[0, 0]])
+        self.assertEqual((self.engine.said, self.engine.calls), (["a", "b", "c"], 1))
+        self.assertTrue(live.LOCK.locked())
+        self.later("b", "c")
+        self.engine.held = {"c"}
+        # It goes on between two requests.
+        self.until(lambda: self.stored("b") == [True])
+        self.request("b", "c", "d")
+        self.engine.held = set()
+        self.until(lambda: self.stored("c", "d") == [True, True])
+        for text in "cdab":
+            self.request(text)
+        self.assertEqual(self.engine.said, ["a", "b", "c", "d"])
+        self.rest()
+
+    def test_passages_that_nobody_needs_are_dropped(self):
+        self.engine.held = {"a", "b", "c"}
+        self.later("a", "b")
+        self.until(lambda: self.engine.said == ["a", "b"])
+        self.later("b", "c")
+        self.until(lambda: [task.text for task in self.engine.going] == ["b", "c"])
+        # The listener went back.
+        self.later("a", "b")
+        self.until(lambda: [task.text for task in self.engine.going] == ["b", "a"])
+        self.assertEqual(self.engine.said, ["a", "b", "c", "a"])
+
+    def test_page_that_has_left(self):
+        def leave():
+            with self.queue.changed:
+                self.queue.asked -= live.Queue.MEMORY
+
+        for leaving, texts in ((leave, ["a", "b"]), (self.queue.clear, ["c", "d"])):
+            with self.subTest(leaving.__name__):
+                self.engine.held, self.engine.said = set(texts), []
+                self.later(*texts)
+                self.until(lambda: self.engine.said == texts)
+                leaving()
+                self.rest()
+                self.assertEqual(self.stored(*texts), [False, False])
+                self.engine.held = set()
+                self.request(*texts)
+                self.request(texts[1])
+                self.assertEqual(self.engine.said, texts * 2)
+                self.rest()
+
+    def test_closed_connection(self):
+        self.engine.held = {"a"}
+        with self.assertRaises(live.Cancelled):
+            self.queue.passage(
+                ["a"], "chorus:any", "hu", True, True, 1, gone=lambda: True
+            )
+        # The page may only have moved on by a passage.
+        self.until(lambda: self.engine.going)
+        self.later("a")
+        self.engine.held = set()
+        self.request("a")
+        self.assertEqual(self.engine.said, ["a"])
+
+    def test_silent_page_waits_until_it_can_go_on(self):
+        self.patch(live, "spoken_length", len)
+        self.patch(live.Queue, "SOUND", 0)
+        self.patch(live.Queue, "SPARE", 0)
+        first, second = "a" * 10, "b" * 10
+        texts, self.engine.held, self.engine.seconds = (first, second), {second}, 10
+        self.request(*texts)
+        line, model = self.queue.wanted[second].line, self.engine.model
+        # The second one lasts 250 frames and is needed after 10 seconds.
+        for pace, frames, message in (
+            (0.0, 0, "Preparing speech…"),
+            (0.125, 0, "Preparing speech · about 30 seconds…"),
+            (0.125, 169, "Preparing speech · about 10 seconds…"),
+        ):
+            model.pace, line.frames = pace, frames
+            with self.subTest(pace=pace, frames=frames):
+                self.assertEqual(self.later(*texts, quick=True, silent=True), message)
+                self.assertTrue(self.request(*texts, quick=True))
+        line.frames = 170
+        self.assertTrue(self.request(*texts, quick=True, silent=True))
+        self.assertEqual(self.engine.said, [first, second])
+
+    def test_delay(self):
+        self.patch(live, "spoken_length", len)
+        ready, short, waits = "ready", "takes only 4 seconds", "waits"
+        # Each passage with its seconds, and how many of its 25 frames in a second
+        # have been said.
+        for pace, rate, check, spare, passages, expected in (
+            (None, 1, 0, 5, [(10, ready), (10, ready)], 0),
+            (None, 1, 0, 0, [(10, ready), (10, 0)], None),
+            (0, 1, 0, 0, [(10, 0)], None),
+            (0.125, 1, 0, 0, [(10, 0)], 31.25),
+            (0.125, 1, 0, 0, [(10, 170)], 10),
+            # Passages are spoken at once, and the second is needed later.
+            (0.125, 1, 0, 0, [(10, 0), (10, 0)], 31.25),
+            (0.125, 1, 0, 0, [(10, ready), (10, 0)], 21.25),
+            (0.125, 2, 0, 0, [(10, ready), (10, 0)], 26.25),
+            (0.125, 1, 0, 0, [(10, short), (10, 0)], 27.25),
+            (0.03125, 1, 0, 0, [(10, ready), (10, 0)], 0),
+            # The third one starts after 10 seconds, when the first is finished, and
+            # takes 62.5. The fourth has the same place after one of 3.125 seconds.
+            (0.125, 1, 0, 0, [(10, 170), (10, 90), (20, waits)], 52.5),
+            (0.125, 1, 0, 0, [(10, 170), (10, 90), (1, waits), (20, waits)], 54.625),
+            # Takes are checked one after another.
+            (0.125, 1, 0.25, 0, [(10, 0)], 33.75),
+            (0.125, 1, 0.25, 0, [(1, 25), (10, 250)], 1.75),
+            # Each may take a little longer than that.
+            (0.125, 1, 0, 5, [(10, 0), (10, 0)], 36.25),
+            (0.03125, 1, 0, 5, [(10, ready), (10, 0)], 2.8125),
+        ):
+            with self.subTest(pace=pace, rate=rate, spare=spare, passages=passages):
+                self.engine.release()
+                if pace is not None:
+                    self.engine.model = SimpleNamespace(pace=pace)
+                self.queue.SOUND, self.queue.SPARE = check, spare
+                self.queue.wanted = {}
+                for letter, (seconds, state) in zip("abcd", passages):
+                    text = letter * seconds
+                    task = live.Wanted(text, "chorus:any", "hu", self.queue)
+                    if state in (ready, short):
+                        task.payload = b"speech"
+                        if state == short:
+                            task.best = 0.0, np.zeros(4 * live.RATE)
+                    elif state != waits:
+                        task.line = SimpleNamespace(frames=state)
+                    self.queue.wanted[text] = task
+                self.assertEqual(self.queue.delay(rate), expected)
+
+    def test_flawed_take_is_only_for_a_page_in_a_hurry(self):
+        self.engine.flawed = {"a"}
+        self.assertEqual(self.later("a"), "Preparing speech…")
+        flawed = self.request("a", quick=True)
+        self.later("a")
+        self.assertEqual(self.stored("a"), [False])
+        self.engine.flawed = set()
+        good = self.request("a")
+        self.assertNotEqual(good, flawed)
+        self.assertEqual(live.recall("a", "chorus:any", "hu"), good)
+        self.assertEqual(self.engine.said, ["a"])
+
+    def test_failures(self):
+        for texts, error, message, released in (
+            (["a", "b"], RuntimeError("Broken"), "^Broken$", 0),
+            (["c", "d"], live.Downloading("1 GB left"), "^1 GB left$", 0),
+            (["e", "f"], RuntimeError("CUDA out of memory."), "too little free", 1),
+        ):
+            with self.subTest(error=error):
+                self.engine.error, self.engine.said = error, []
+                before = self.engine.released
+                with self.assertRaisesRegex(type(error), message):
+                    self.request(*texts)
+                self.rest()
+                self.assertEqual(self.engine.released - before, released)
+                self.engine.error = None
+                self.request(*texts)
+                self.request(texts[1])
+                self.assertEqual(self.engine.said, texts)
+                self.rest()
+
+    def test_failure_between_two_requests(self):
+        def fail(*texts):
+            self.engine.held, self.engine.said = set(texts), []
+            self.later(*texts)
+            self.until(lambda: self.engine.said == list(texts))
+            self.engine.error = RuntimeError("Broken")
+            self.rest()
+            self.engine.error, self.engine.held, self.engine.said = None, set(), []
+
+        fail("a", "b")
+        with self.assertRaisesRegex(RuntimeError, "^Broken$"):
+            self.request("a", "b")
+        self.request("a", "b")
+        self.request("b")
+        self.assertEqual(self.engine.said, ["a", "b"])
+        # The page asks for something else, or much later.
+        for failed, texts, voice, seconds in (
+            (["c", "d"], ["e", "d"], "chorus:any", 0),
+            (["f"], ["f"], "chorus:other", 0),
+            (["g"], ["g"], "chorus:any", live.Queue.MEMORY),
+        ):
+            with self.subTest(failed=failed, texts=texts, voice=voice):
+                fail(*failed)
+                self.queue.asked -= seconds
+                calls = self.engine.calls
+                self.request(*texts, voice=voice)
+                self.request(texts[-1], voice=voice)
+                self.assertEqual(self.engine.said, texts)
+                self.assertEqual(self.engine.calls, calls + 1)
+
+    def test_requests(self):
+        server = self.serve()
+        data = {"text": "a", "next": ["b"], "voice": "chorus:any", "lang": "hu"}
+        self.engine.held = {"a", "b"}
+        with patch.object(live.Queue, "PATIENCE", 0.02):
+            status, answer = self.post(server, "/speak", data)
+        self.assertEqual(
+            (status, json.loads(answer)), (202, {"wait": "Preparing speech…"})
+        )
+        self.until(lambda: self.engine.going)
+        # Another engine gets the card at once, although the passages are held.
+        other = {"text": "a", "voice": "omni:any", "lang": "hu"}
+        self.assertEqual(self.post(server, "/speak", other)[0], 200)
+        self.assertEqual(self.engine.released, 1)
+        self.engine.held = set()
+        status, answer = self.post(server, "/speak", data)
+        self.assertEqual((status, answer), (200, live.recall("a", "chorus:any", "hu")))
+        with patch.object(self.queue, "passage", return_value=b"{}") as passage:
+            for extra, expected in (
+                ({}, (False, False, 1)),
+                ({"quick": True, "rate": 1.5}, (True, False, 1.5)),
+                ({"silent": True}, (False, True, 1)),
+            ):
+                with self.subTest(extra=extra):
+                    self.post(server, "/speak", {**data, **extra})
+                    self.assertEqual(
+                        passage.call_args.args[:6],
+                        (["a", "b"], "chorus:any", "hu", *expected),
+                    )
 
 
 class PauseTests(unittest.TestCase):

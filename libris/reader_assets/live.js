@@ -3,7 +3,8 @@
 // contacted for standalone shelves or for ordinary audio playback.
 const sessionMatch = location.hash.match(/&live=(\d+)\.([\w-]+)(?:\.([\w-]+))?$/);
 let endpoint=null, liveJob=null;
-// Engines beside Kokoro that the worker found: label, download, langs and voices.
+// Engines beside Kokoro that the worker found: label, download, langs, voices, and
+// whether they speak several passages at once.
 let engines=[];
 if (sessionMatch && location.protocol==="file:") {
   endpoint={url:"http://127.0.0.1:"+sessionMatch[1]+"/speak",key:sessionMatch[2]};
@@ -28,7 +29,7 @@ function liveVoices(code) {
     // Native speakers first, then voices made for any language.
     const rank=voice=>voice.lang===lang ? 0 : voice.lang ? 2 : 1;
     const sorted=Object.entries(engine.voices).sort((a,b)=>rank(a[1])-rank(b[1]));
-    groups.push({label:engine.label,download:engine.download,
+    groups.push({label:engine.label,download:engine.download,several:engine.several,
       voices:Object.fromEntries(sorted.map(([id,voice])=>[id,voice.label]))});
   }
   return groups.length ? groups : null;
@@ -78,10 +79,12 @@ function ending(word,part,next) {
 // quickly, and the next ones grow gradually so each is ready before the last one
 // ends. A model reads every passage on its own, so a cut inside a sentence is
 // heard as a break. Only very long sentences are cut, after a comma if possible.
-function passages(side,start,rows=chapter.rows) {
+// An engine that speaks several at once takes longer for each, so they grow in
+// more steps for it.
+function passages(side,start,rows=chapter.rows,several=false) {
   const blocks=[];
   const base=pace(book.langs[side]);
-  const size=full=>base*full*Math.min(1,(blocks.length+2)/6);
+  const size=full=>base*full*Math.min(1,(blocks.length+2)/(several ? 10 : 6));
   let text="", map=[], cuts=[];
   function flush(cut={at:text.length,count:map.length}) {
     if(map.length) blocks.push({text:text.slice(0,cut.at),map:map.slice(0,cut.count)});
@@ -128,18 +131,31 @@ function stopLive() {
   $("#speak").textContent="▶ Play";
   $("#status").textContent="";
 }
-async function requestPassage(job,block,quick) {
+// What the worker needs to know about a passage that it should speak now.
+function order(job,i) {
+  const rate=Number($("#rate").value);
+  // With little speech ahead, about 20 seconds, speed matters more than quality. If
+  // passages are spoken together, many end at once and wait for each other's checks.
+  const little=job.several ? 900 : 300;
+  const ahead=job.queue.slice(job.index,i).reduce((sum,block)=>sum+block.text.length,0);
+  const [text,...next]=job.queue.slice(i,job.index+AHEAD+1).map(block=>block.text.trim());
+  // Some engines speak the next passages at the same time. Playback waits for
+  // passage i if it is the current one, and should not have to stop again.
+  return {voice:job.voice,lang:job.lang,text,next,rate,
+    quick:ahead<little*pace(job.lang)*rate,silent:i===job.index};
+}
+async function requestPassage(job,i) {
   let failure;
   for(let attempt=0;attempt<2;attempt++) {
     try {
       const response=await fetch(endpoint.url,{method:"POST",signal:job.controller.signal,
         headers:{"Content-Type":"application/json","X-Libris-Key":endpoint.key},
-        body:JSON.stringify({voice:job.voice,lang:job.lang,quick,text:block.text.trim()})});
+        body:JSON.stringify(order(job,i))});
       const result=await response.json();
       if(result.wait) {
-        // The model is downloading, which is no failed attempt.
-        if(liveJob===job)$("#status").textContent=result.wait;
-        await new Promise(done=>setTimeout(done,2000));
+        // The model is downloading or busy, which is no failed attempt.
+        if(liveJob===job && job.waiting)$("#status").textContent=result.wait;
+        await new Promise(done=>setTimeout(done,500));
         attempt--;
         continue;
       }
@@ -154,15 +170,15 @@ async function requestPassage(job,block,quick) {
   return {error:failure};
 }
 // The next chapter with something to read aloud, if any.
-function nextChapter(side) {
+function nextChapter(side,several) {
   for(let index=position.chapter+1;index<book.chapters.length;index++) {
-    const blocks=passages(side,0,book.chapters[index].rows);
+    const blocks=passages(side,0,book.chapters[index].rows,several);
     if(blocks.length)return {index,blocks};
   }
   return null;
 }
-// Request passages one after another until enough of them are waiting. The
-// worker speaks one at a time, so parallel requests would only delay a seek.
+// Request passages one after another until enough of them are waiting. Parallel
+// requests would only delay a seek.
 async function fill(job) {
   if(job.filling)return;
   job.filling=true;
@@ -170,10 +186,7 @@ async function fill(job) {
     let i=job.index;
     while(job.ready[i])i++;
     if(i>=job.queue.length || i>job.index+AHEAD)break;
-    // With less than about 20 seconds of speech ahead, speed matters more than quality.
-    const ahead=job.queue.slice(job.index,i).reduce((sum,block)=>sum+block.text.length,0);
-    const quick=ahead<300*pace(job.lang)*Number($("#rate").value);
-    job.ready[i]=requestPassage(job,job.queue[i],quick);
+    job.ready[i]=requestPassage(job,i);
     const result=await job.ready[i];
     if(result.error) {
       // Try again on arrival. An error ahead must not interrupt this passage.
@@ -194,7 +207,7 @@ async function playBlock(job,index) {
   let result=await job.ready[index];
   if(result.error && prepared && liveJob===job) {
     // It failed while this was still ahead, so it deserves a fresh attempt.
-    result=await requestPassage(job,job.blocks[index],true);
+    result=await requestPassage(job,index);
     if(!result.error)fill(job);
   }
   if(liveJob!==job)return;
@@ -249,14 +262,14 @@ function toggleLive() {
     return;
   }
   const side=Number($("#voice").value.split(":")[1]);
-  const blocks=passages(side,position.row);
-  if(!blocks.length)return;
-  const next=nextChapter(side);
   const lang=baseLang(book.langs[side]);
   const voice=$("#preset").value;
   const engine=engineOf(liveVoices(lang),voice);
-  liveJob={side,lang,voice,engine:engine.label,blocks,next,index:0,ready:[],filling:false,waiting:true,
-    queue:blocks.concat(next ? next.blocks.slice(0,3) : []),
+  const blocks=passages(side,position.row,chapter.rows,engine.several);
+  if(!blocks.length)return;
+  const next=nextChapter(side,engine.several);
+  liveJob={side,lang,voice,engine:engine.label,several:engine.several,blocks,next,index:0,ready:[],filling:false,waiting:true,
+    queue:blocks.concat(next ? next.blocks.slice(0,AHEAD) : []),
     player:new Audio(),controller:new AbortController()};
   $("#speak").textContent="Cancel";
   playBlock(liveJob,0);

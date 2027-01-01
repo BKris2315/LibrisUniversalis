@@ -122,11 +122,20 @@ class CatalogTests(LibraryCase):
             )
             return catalog.subprocess.CompletedProcess(cmd, 0)
 
+        self.book["chapters"] *= 2
+        finished = MagicMock()
         with patch("libris.catalog.subprocess.run", side_effect=stub) as run:
-            for _ in range(2):
+            for count in (2, 4):
                 catalog.generate(
-                    self.book, "en", "book2speech", "kokoro", "", lambda m: None
+                    self.book,
+                    "en",
+                    "book2speech",
+                    "kokoro",
+                    "",
+                    lambda m: None,
+                    finished=finished,
                 )
+                self.assertEqual(finished.call_count, count)
         run.assert_called_once()
         with wave.open(str(next(self.root.rglob("chapter.wav"))), "rb") as f:
             self.assertEqual(f.getnframes(), 48)
@@ -181,14 +190,22 @@ class CatalogTests(LibraryCase):
             process.wait.return_value = 0
             return process
 
+        chapter = self.book["chapters"][0]
+        finished = MagicMock(side_effect=lambda: self.assertIn("es", chapter["audio"]))
         with (
             patch.object(catalog, "interpreter", return_value="python"),
             patch("libris.catalog.subprocess.Popen", side_effect=stub),
         ):
             catalog.generate(
-                self.book, "es", "book2speech", "timed", "", lambda m: None
+                self.book,
+                "es",
+                "book2speech",
+                "timed",
+                "",
+                lambda m: None,
+                finished=finished,
             )
-        chapter = self.book["chapters"][0]
+        finished.assert_called_once()
         self.assertEqual(list(chapter["audio"]), ["es"])
         self.assertEqual(chapter["timings"], {"es": [[0, 0, 0, 1]]})
 

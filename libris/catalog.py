@@ -12,7 +12,7 @@ import tempfile
 import unicodedata
 import xml.etree.ElementTree as ET
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError
@@ -623,8 +623,8 @@ def timed_chapter(
     chapter.setdefault("timings", {})[lang] = json.loads(cues.read_bytes())
 
 
-def spoken_chapter(
-    chapter: Chapter,
+def spoken_chapters(
+    chapters: Sequence[tuple[int, Chapter]],
     side: int,
     lang: str,
     engine: str,
@@ -632,36 +632,73 @@ def spoken_chapter(
     program: str,
     folder: Path,
     progress: Progress,
+    finished: Callable[[], object],
 ) -> None:
-    """Record a chapter with one of the engines for live reading."""
-    lines = [row[side] for row in chapter["rows"]]
-    parts: list[Any] = [lines, engine, lang, voice, "spoken-v1"]
+    """Record chapters in one go with one of the engines for live reading.
+
+    Args:
+        chapters: Each with its number.
+        side: Which text of each row to read.
+        lang: The language of this text.
+        engine: A key of ``ENGINES``.
+        voice: As in ``generate``.
+        program: Book2Speech command.
+        folder: Where recordings are kept.
+        progress: Receives status messages.
+        finished: Called after each chapter has its recording.
+    """
+    clips: list[Path] = []
     if voice.startswith("@"):
         clip = narrators.saved().get(voice[1:])
         if not clip:
             raise ValueError(f"There is no narrator called {voice[1:]}.")
-        # They may be recorded again.
         clips = [clip, *narrators.recordings(voice[1:]).values()]
-        parts.append([p.stat().st_mtime_ns for p in clips])
-    key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
-    output = folder / key
-    output.mkdir(exist_ok=True)
-    target = output / ("chapter.mp3" if shutil.which("ffmpeg") else "chapter.wav")
-    cues = target.with_suffix(".json")
-    if not target.is_file() or not cues.is_file():
-        source = output / "lines.json"
-        source.write_text(json.dumps(lines, ensure_ascii=False), encoding="utf-8")
-        request = {
-            "action": "record",
-            "engine": ENGINES[engine],
-            "voice": voice,
-            "lang": lang.split("-")[0],
-            "source": str(source),
-            "target": str(target),
-        }
-        narrators.ask(program, request, progress)
-    chapter["audio"][lang] = target.as_uri()
-    chapter.setdefault("timings", {})[lang] = json.loads(cues.read_bytes())
+    waiting = []
+
+    def attach(chapter: Chapter, target: Path) -> None:
+        cues = json.loads(target.with_suffix(".json").read_bytes())
+        chapter["audio"][lang] = target.as_uri()
+        chapter.setdefault("timings", {})[lang] = cues
+        finished()
+
+    for number, chapter in chapters:
+        lines = [row[side] for row in chapter["rows"]]
+        parts: list[Any] = [lines, engine, lang, voice, "spoken-v1"]
+        if clips:
+            # They may be recorded again.
+            parts.append([p.stat().st_mtime_ns for p in clips])
+        key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+        output = folder / key
+        output.mkdir(exist_ok=True)
+        target = output / ("chapter.mp3" if shutil.which("ffmpeg") else "chapter.wav")
+        if target.is_file() and target.with_suffix(".json").is_file():
+            attach(chapter, target)
+        else:
+            waiting.append((number, chapter, target, lines))
+    if not waiting:
+        return
+    # Too long for a command line.
+    source = waiting[0][2].with_name("lines.json")
+    work = [(str(target), lines) for _, _, target, lines in waiting]
+    source.write_text(json.dumps(work, ensure_ascii=False), encoding="utf-8")
+    request = {
+        "action": "record",
+        "engine": ENGINES[engine],
+        "voice": voice,
+        "lang": lang.split("-")[0],
+        "source": str(source),
+    }
+
+    def chapter_finished() -> None:
+        _, chapter, target, _ = waiting.pop(0)
+        attach(chapter, target)
+
+    narrators.ask(
+        program,
+        request,
+        lambda text: progress(f"Chapter {waiting[0][0]} · {text}"),
+        chapter_finished,
+    )
 
 
 def generate(
@@ -672,6 +709,7 @@ def generate(
     voice: str,
     progress: Progress,
     selected: Collection[int] | None = None,
+    finished: Callable[[], object] = lambda: None,
 ) -> Book:
     """Narrate chapters with Book2Speech and attach the recordings.
 
@@ -686,6 +724,7 @@ def generate(
             the default.
         progress: Receives status messages.
         selected: Zero-based chapters to narrate. None means all.
+        finished: Called after each chapter has its recording.
     """
     if lang not in book["langs"]:
         raise ValueError("Add the text in this language first.")
@@ -701,9 +740,18 @@ def generate(
         voice = default_voice(lang)
     folder = reader.LIBRARY / "narration"
     folder.mkdir(parents=True, exist_ok=True)
-    for i, c in enumerate(book["chapters"], 1):
-        if selected is not None and i - 1 not in selected:
-            continue
+    chapters = [
+        (i, c)
+        for i, c in enumerate(book["chapters"], 1)
+        if selected is None or i - 1 in selected
+    ]
+    if engine in ENGINES:
+        progress(f"Generating {lang.upper()} audio…")
+        spoken_chapters(
+            chapters, side, lang, engine, voice, program, folder, progress, finished
+        )
+        return book
+    for i, c in chapters:
         progress(
             f"Generating {lang.upper()} audio · chapter {i}/{len(book['chapters'])}"
         )
@@ -718,18 +766,7 @@ def generate(
                 folder,
                 lambda msg: progress(f"Chapter {i} · {msg}"),
             )
-            continue
-        if engine in ENGINES:
-            spoken_chapter(
-                c,
-                side,
-                lang,
-                engine,
-                voice,
-                program,
-                folder,
-                lambda msg, i=i: progress(f"Chapter {i} · {msg}"),
-            )
+            finished()
             continue
         text = "\n\n".join(r[side] for r in c["rows"])
         parts = [text, engine, lang, voice]
@@ -783,6 +820,7 @@ def generate(
                             out.writeframes(data)
             temp.replace(target)
         c["audio"][lang] = target.as_uri()
+        finished()
     return book
 
 

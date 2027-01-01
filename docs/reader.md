@@ -86,7 +86,7 @@ Launch the desktop reader with [Book2Speech](https://github.com/BKris2315/book2s
 | Kokoro | The eight below | Processor | About 330 MB |
 | OmniVoice | Any, including Hungarian | NVIDIA graphics card with about 4 GB free | 3.3 GB |
 | Zonos3 Mini | 43, including Hungarian | Graphics card with about 3 GB free, or processor | 2.4 GB |
-| Higgs TTS 3 | 22, including Hungarian | NVIDIA graphics card with 12 GB, or 6 GB for audiobooks | 9.3 GB |
+| Higgs TTS 3 | 22, including Hungarian | NVIDIA graphics card with 6 GB, better 12 GB | 9.3 GB |
 
 The narrator list shows only engines that are installed and speak the language. A model that is not on the computer yet is marked with its download size, and downloads when you first press **Play** with it.
 
@@ -94,7 +94,11 @@ The narrator list shows only engines that are installed and speak the language. 
 
 **Zonos3 Mini** needs Transformers 4.57 or later, which the OmniVoice extra includes. It has 27 voices in ten languages. In other languages, such as Hungarian, they speak with a strong foreign accent. To avoid it, [design or copy a narrator](#make-your-own-narrator) in that language. On a processor it speaks about as fast as you listen, so expect short waits between passages. Install `zyphra-textnorm` for better reading of dates, currencies and units in English, German, Spanish, French, Italian, Portuguese, Chinese, Japanese and Korean. The model package runs Python code from its publisher, Zyphra. Libris loads one fixed version of it.
 
-**Higgs TTS 3** follows the mood of the text most closely, because it understands instructions such as *sad* or *angry*. It needs Transformers 5.3 or later and torchaudio in the Book2Speech environment. On a card with less than 12 GB, Libris loads it in 8 bits. That fits into 5 GB but is too slow for live reading on such a card. Audiobooks are faster, because Libris records several passages at once, as many as fit into the graphics memory. A GTX 1660 Ti records eight and needs about 1.2 seconds for each second of speech. The chunk number can stand still for some minutes and then jump, because the passages do not end in order. Close other programs that use the card. Without a narrator of yours it invents one and keeps it in `.libris/narrators`. See its [license terms](licensing.md) before you publish a recording.
+**Higgs TTS 3** follows the mood of the text most closely, because it understands instructions such as *sad* or *angry*. It needs Transformers 5.3 or later and torchaudio in the Book2Speech environment. On a card with less than 12 GB, Libris loads it in 8 bits. That fits into 5 GB. A single passage would take a GTX 1660 Ti four times as long as you need to listen to it, so Libris speaks up to ten at once, as many as fit into the graphics memory. Such a card then needs about 0.8 seconds for each second of speech. Close other programs that use the card.
+
+In live reading with Higgs TTS 3, playback waits until Libris expects to go on without a gap, and shows how long that takes. On a GTX 1660 Ti this is about a minute and a half after the first **Play**, and less than a minute after a jump to another place. In an audiobook, the chunk number can stand still for some minutes and then jump, because the passages do not end in order. Record all chapters together if you can. The model is then loaded only once, and the next chapter begins while the last passages of the one before are still being spoken.
+
+Without a narrator of yours, Higgs TTS 3 invents one and keeps it in `.libris/narrators`. See its [license terms](licensing.md) before you publish a recording.
 
 Your own narrators appear in all three engines, marked **saved**. Those recorded in the language of the book come first.
 
@@ -113,7 +117,7 @@ Kokoro voices:
 
 The reader remembers one voice per language. Kokoro reports word times for English only. In other languages Libris derives them from the length of each sound, so a highlight can be slightly off around numbers and contractions. Chinese and Japanese text is highlighted by phrase. The other engines report no word times. Libris derives them from the pauses in the speech and the length of the words, usually to within a fifth of a second.
 
-Inspired by [OpenReader](https://github.com/richardr1126/openreader), playback starts after the first short passage and keeps preparing speech while you listen. Up to ten passages, usually two to three minutes, wait ahead of the current one, and playback continues into the next chapter. If the computer generates speech more slowly than you listen, playback waits for the next passage and then resumes.
+Inspired by [OpenReader](https://github.com/richardr1126/openreader), playback starts after the first short passage, except with Higgs TTS 3, and keeps preparing speech while you listen. Up to ten passages, usually two to three minutes, wait ahead of the current one, and playback continues into the next chapter. If the computer generates speech more slowly than you listen, playback waits for the next passage and then resumes.
 
 Passages end where sentences end, because a model reads each passage on its own and a cut inside a sentence sounds like a break. Libris also checks what OmniVoice, Zonos3 Mini and Higgs TTS 3 say. It shortens pauses that no punctuation mark explains and removes clicks before the first word. If there is time, a speech recognizer listens for syllables said twice and for missing words, and a passage with such flaws is spoken again. The recognizer runs on the processor and covers Arabic, Dutch, English, Finnish, French, German, Greek, Hungarian, Italian, Polish, Portuguese, Russian and Spanish. Each language is a download of 1.3 GB, which starts in the background the first time you listen to it with one of these engines.
 

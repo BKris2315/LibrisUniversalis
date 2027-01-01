@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable
 
     import numpy as np
 
@@ -122,7 +122,10 @@ def remove(name: str) -> None:
 
 
 def ask(
-    program: str, request: dict[str, Any], progress: Callable[[str], object]
+    program: str,
+    request: dict[str, Any],
+    progress: Callable[[str], object],
+    finished: Callable[[], object] = lambda: None,
 ) -> Any:
     """Send a request to the speech models and return the answer.
 
@@ -131,6 +134,7 @@ def ask(
         request: Name of a function in ``ACTIONS`` under ``action``, and its
             arguments.
         progress: Receives status messages.
+        finished: Called when a part of the work is complete, such as a chapter.
 
     Raises:
         RuntimeError: If Book2Speech is missing or the request fails.
@@ -159,6 +163,8 @@ def ask(
             kind, value = json.loads(line)["narrator"]
             if kind == "progress":
                 progress(value)
+            elif kind == "finished":
+                finished()
             elif kind == "error":
                 raise RuntimeError(value)
             else:
@@ -251,16 +257,22 @@ def hear(
 
 
 def record(
-    report: Callable[[str], object],
-    engine: str,
-    voice: str,
-    lang: str,
-    source: str,
-    target: str,
-) -> str:
-    """Let an engine read a chapter, and write its audio and word times."""
+    report: Callable[..., object], engine: str, voice: str, lang: str, source: str
+) -> None:
+    """Let an engine read chapters, and write their audio and word times.
+
+    All of them are one piece of work, so the model is loaded once, and an engine
+    that speaks several passages at once goes on with the next chapter early.
+
+    Args:
+        report: Receives status messages, and ``kind="finished"`` after a chapter.
+        engine: A key of ``ENGINES``.
+        voice: A name from its voices. Empty uses the first one.
+        lang: The language.
+        source: A JSON file with the audio file and the lines of each chapter.
+    """
     from engines import ENGINES, LISTENER
-    from timed_speech import Mark, render, share_words
+    from timed_speech import render, share_words, split
 
     speaker = ENGINES[engine]
     if not speaker.installed():
@@ -274,15 +286,17 @@ def record(
     except (RuntimeError, OSError):
         report("The speech checker is not available. Recording without it…")
     voice = voice or next(iter(speaker.built_in()))
-
-    def say(texts: Sequence[str]) -> Iterator[tuple[np.ndarray, int, list[Mark]]]:
-        for text, (samples, rate) in zip(texts, speaker.read(texts, voice, lang)):
-            yield samples, rate, share_words(text, samples, rate)
-
-    lines = json.loads(Path(source).read_bytes())
+    chapters = json.loads(Path(source).read_bytes())
     # Shorter passages than Kokoro's, so that the mood can change more often.
-    render(lines, Path(target), say, 300, report)
-    return target
+    parts = [split(lines, 300) for _, lines in chapters]
+    texts = [text for part in parts for text in part]
+    passages = (
+        (samples, rate, share_words(text, samples, rate))
+        for text, (samples, rate) in zip(texts, speaker.read(texts, voice, lang))
+    )
+    for (target, lines), part in zip(chapters, parts):
+        render(lines, Path(target), passages, len(part), report)
+        report("", kind="finished")
 
 
 ACTIONS = {"design": design, "copy": copy, "hear": hear, "record": record}
@@ -293,17 +307,17 @@ def main(request: dict[str, Any]) -> None:
     output = sys.stdout
     sys.stdout = sys.stderr
 
-    def send(kind: str, value: object) -> None:
+    def send(value: object, kind: str = "progress") -> None:
         print(json.dumps({"narrator": [kind, value]}), file=output, flush=True)
 
     try:
         action = ACTIONS[request.pop("action")]
-        send("result", action(lambda text: send("progress", text), **request))
+        send(action(send, **request), "result")
     except Exception as exc:
         text = str(exc) or type(exc).__name__
         if "out of memory" in text.lower():
             text = "The graphics card has too little free memory. Close other programs that use it."
-        send("error", text[:300])
+        send(text[:300], "error")
 
 
 if __name__ == "__main__":

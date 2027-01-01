@@ -125,10 +125,12 @@ def narrate(
     """Narrate chapters and save the shelf after each one."""
     from . import catalog, reader
 
-    for i in indices:
-        catalog.generate(book, lang, program, engine, voice, progress, selected={i})
+    def save() -> None:
         reader.publish(reader.LIBRARY, book)
-    return book
+
+    return catalog.generate(
+        book, lang, program, engine, voice, progress, set(indices), save
+    )
 
 
 def search(
