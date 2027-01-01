@@ -79,7 +79,23 @@ Each primary passage sits directly above its match. A row can hold several parag
 
 ### Listen as you read
 
-Launch the desktop reader with [Book2Speech](https://github.com/BKris2315/book2speech) and Kokoro installed in the same Python environment as each other. Put the Book2Speech command on PATH or select it under **Audio → Book2Speech** before using **Read**. For bilingual books choose the spoken language under **Listen in**. Select **Kokoro live**, choose a voice and press **Play**. Use **Focus** to hide the contents. Change speed or pause from the playback bar.
+Launch the desktop reader with [Book2Speech](https://github.com/BKris2315/book2speech) and at least one of the engines below installed in the same Python environment as each other. Put the Book2Speech command on PATH or select it under **Audio → Book2Speech** before using **Read**. For bilingual books choose the spoken language under **Listen in**. Select **Live voice**, choose a narrator and press **Play**. Use **Focus** to hide the contents. Change speed or pause from the playback bar.
+
+| Engine | Languages | Runs on | Download |
+| --- | --- | --- | --- |
+| Kokoro | The eight below | Processor | About 330 MB |
+| OmniVoice | Any, including Hungarian | NVIDIA graphics card with about 4 GB free | 3.3 GB |
+| Zonos3 Mini | 43, including Hungarian | Graphics card with about 3 GB free, or processor | 2.4 GB |
+
+The narrator list shows only engines that are installed and speak the language. A model that is not on the computer yet is marked with its download size, and downloads when you first press **Play** with it.
+
+**OmniVoice** designs a narrator the first time you use a voice in a language, and keeps it in `.libris/narrators` in your home folder so it stays the same person. Delete a file there to get a new narrator. It comes with the OmniVoice extra of Book2Speech.
+
+**Zonos3 Mini** needs Transformers 4.57 or later, which the OmniVoice extra includes. It has 27 voices in ten languages. In other languages, such as Hungarian, they speak with a foreign accent. On a processor it speaks about as fast as you listen, so expect short waits between passages. Install `zyphra-textnorm` for better reading of dates, currencies and units in English, German, Spanish, French, Italian, Portuguese, Chinese, Japanese and Korean. The model package runs Python code from its publisher, Zyphra. Libris loads one fixed version of it.
+
+Narrators saved in Book2Speech appear in both engines, marked **saved**.
+
+Kokoro voices:
 
 | Language | Voices | Extra packages in the Book2Speech environment |
 | --- | --- | --- |
@@ -92,13 +108,13 @@ Launch the desktop reader with [Book2Speech](https://github.com/BKris2315/book2s
 | Chinese (Mandarin) | 8 | `pip install "misaki[zh]"` |
 | Japanese | 5 | `pip install "misaki[ja]"`, then `python -m unidic download` |
 
-The reader remembers one voice per language. Kokoro reports word times for English only. In other languages Libris derives them from the length of each sound, so a highlight can be slightly off around numbers and contractions. Chinese and Japanese text is highlighted by phrase.
+The reader remembers one voice per language. Kokoro reports word times for English only. In other languages Libris derives them from the length of each sound, so a highlight can be slightly off around numbers and contractions. Chinese and Japanese text is highlighted by phrase. OmniVoice and Zonos3 Mini report no word times. Libris derives them from the pauses in the speech and the length of the words, usually to within a fifth of a second.
 
 Inspired by [OpenReader](https://github.com/richardr1126/openreader), playback starts after the first short passage and keeps preparing speech while you listen. Up to ten passages, usually two to three minutes, wait ahead of the current one, and playback continues into the next chapter. If the computer generates speech more slowly than you listen, playback waits for the next passage and then resumes.
 
 Generated passages are stored in `.libris/speech` in your home folder and reused when you go back or reopen the book. The oldest are removed above 1 GB, which holds about four hours. The files contain narrated book text. You can delete the folder at any time. This cache is separate from saved audiobooks.
 
-The Kokoro model and each voice download on first use and stay in the Hugging Face cache. Allow time for the initial download and CPU startup. The local worker stays available while the reader is open, even when paused, and expires about 15 minutes after the page closes. Returning to Library closes the embedded voice worker. Reopen the reader to start a new session.
+Models and Kokoro voices download on first use and stay in the Hugging Face cache. Allow time for the initial download, and 10 to 15 seconds for OmniVoice or Zonos3 Mini to start. They leave the memory after five minutes without new speech. The local worker stays available while the reader is open, even when paused, and expires about 15 minutes after the page closes. Returning to Library closes the embedded voice worker. Reopen the reader to start a new session.
 
 Kokoro audio with word times can also be generated in advance in the same languages. For an existing recording, select its book, language and chapters under **Audio**, then choose **Word timing**. Source installs need `python -m pip install ".[align]"`. The first run fetches a Whisper model. Matching uses the transcript and chapter text. Word highlights may skip unmatched words. Browser voices depend on the browser reporting word boundaries. Untimed audio needs alignment for word tracking.
 

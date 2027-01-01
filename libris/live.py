@@ -1,4 +1,4 @@
-"""Small, session-scoped Kokoro worker for the desktop reader.
+"""Small, session-scoped speech worker for the desktop reader.
 
 This file also runs directly under the user's Book2Speech Python interpreter.
 """
@@ -11,8 +11,11 @@ import hashlib
 import io
 import json
 import os
+import re
 import secrets
+import select
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -25,9 +28,18 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    import numpy as np
     from kokoro import KModel, KPipeline
 
-# Voice IDs and labels per language, best first. The reader page shares this file.
+if __package__:
+    from .engines import ENGINES, SAVED, Cancelled, Downloading, Engine, free_memory
+    from .timed_speech import RATE, pointers, share_words, speech
+else:
+    from engines import ENGINES, SAVED, Cancelled, Downloading, Engine, free_memory
+    from timed_speech import RATE, pointers, share_words, speech
+
+# Kokoro's voice IDs and labels per language, best first. The reader page shares
+# this file. Voices of the other engines start with the engine, as in omni:female.
 VOICES: dict[str, dict[str, str]] = json.loads(
     (Path(__file__).parent / "reader_assets" / "voices.json").read_text(
         encoding="utf-8"
@@ -40,6 +52,7 @@ EXTRAS = {
 }
 LOCK = threading.Lock()
 IDLE = 900
+RESTING = 300  # Seconds without speech until a large model leaves the memory.
 SPEECH = Path.home() / ".libris" / "speech"
 SPEECH_LIMIT = 1 << 30  # About four hours of narration.
 
@@ -148,16 +161,43 @@ def pipeline(code: str) -> KPipeline:
         raise
 
 
-def cache_file(text: str, voice: str) -> Path:
+def engine_of(voice: str) -> tuple[Engine | None, str]:
+    """Split a voice ID into its engine and name. Kokoro has no engine object."""
+    key, colon, name = voice.partition(":")
+    return (ENGINES[key], name) if colon else (None, voice)
+
+
+def known_voice(voice: object, lang: object) -> bool:
+    """Tell whether a voice exists and the language is a plain code."""
+    if not isinstance(voice, str) or not isinstance(lang, str):
+        return False
+    if voice in VOICE_IDS:
+        return True
+    key, _, name = voice.partition(":")
+    engine = ENGINES.get(key)
+    if not engine or not re.fullmatch("[a-z]{2,3}", lang):
+        return False
+    return (
+        voice in engine.voices()
+        if name.startswith(SAVED)
+        else name in engine.built_in()
+    )
+
+
+def cache_file(text: str, voice: str, lang: str = "") -> Path:
     """Return where the narration of a passage is stored."""
-    key = json.dumps(["live-v1", voice, text]).encode()
+    engine, name = engine_of(voice)
+    parts = ["live-v1", voice, text]
+    if engine:
+        parts += [lang, engine.identity(name, lang)]
+    key = json.dumps(parts).encode()
     return SPEECH / (hashlib.sha256(key).hexdigest() + ".json")
 
 
-def recall(text: str, voice: str) -> bytes | None:
+def recall(text: str, voice: str, lang: str = "") -> bytes | None:
     """Return stored narration and mark it as recently used."""
-    path = cache_file(text, voice)
     try:
+        path = cache_file(text, voice, lang)
         payload = path.read_bytes()
         os.utime(path)
     except OSError:
@@ -165,13 +205,13 @@ def recall(text: str, voice: str) -> bytes | None:
     return payload
 
 
-def store(text: str, voice: str, payload: bytes) -> None:
+def store(text: str, voice: str, payload: bytes, lang: str = "") -> None:
     """Keep narration on disk and drop the least recently used beyond the limit.
 
     Reading goes on without a cache if the disk is full or read-only.
     """
-    path = cache_file(text, voice)
     try:
+        path = cache_file(text, voice, lang)
         SPEECH.mkdir(parents=True, exist_ok=True)
         temp = path.with_suffix(".tmp")
         temp.write_bytes(payload)
@@ -188,41 +228,108 @@ def store(text: str, voice: str, payload: bytes) -> None:
         pass
 
 
-def narrate(text: str, voice: str) -> bytes:
-    """Synthesize a passage as JSON holding WAV audio and word times."""
+def package(samples: np.ndarray, rate: int, words: list[list[float]]) -> bytes:
+    """Return JSON holding WAV audio and word times."""
     import numpy as np
-    from huggingface_hub import hf_hub_download
 
-    if __package__:
-        from .timed_speech import RATE, pointers, speech
-    else:
-        from timed_speech import RATE, pointers, speech
-    synth = pipeline(voice[0])
-    path = cached_asset(f"voices/{voice}.pt", hf_hub_download)
-    samples, marks = speech(synth, text, path)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as out:
-        out.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+        out.setparams((1, 2, rate, 0, "NONE", "not compressed"))
         out.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
     return json.dumps(
-        {
-            "audio": base64.b64encode(buf.getvalue()).decode("ascii"),
-            "words": pointers([text], marks),
-        }
+        {"audio": base64.b64encode(buf.getvalue()).decode("ascii"), "words": words}
     ).encode()
 
 
-def passage(text: str, voice: str) -> bytes:
-    """Return narration from the cache, or synthesize one passage at a time."""
-    payload = recall(text, voice)
+def narrate(
+    text: str,
+    voice: str,
+    lang: str = "",
+    quick: bool = False,
+    gone: Callable[[], bool] = lambda: False,
+) -> bytes:
+    """Synthesize a passage as JSON holding WAV audio and word times.
+
+    Args:
+        text: The passage.
+        voice: A Kokoro voice, or an engine and its voice as in ``omni:female``.
+        lang: The language for engines whose voices speak several.
+        quick: Prefer speed to quality, since the reader is about to wait.
+        gone: Tells whether the reader has stopped waiting for this passage.
+    """
+    engine, name = engine_of(voice)
+    if engine:
+        others = [e for e in ENGINES.values() if e is not engine and e.loaded()]
+        for other in others:
+            other.release()
+        if others:
+            free_memory()
+        try:
+            samples, rate = engine.speak(text, name, lang, quick, gone)
+        except Exception as exc:
+            if "out of memory" not in str(exc).lower():
+                raise
+            engine.release()
+            message = (
+                f"The graphics card has too little free memory for {engine.label}. "
+                "Close other programs that use it, then press Play."
+            )
+        else:
+            marks = share_words(text, samples, rate)
+            return package(samples, rate, pointers([text], marks))
+        # Outside the handler, where nothing holds on to the failed step any more.
+        free_memory()
+        raise RuntimeError(message)
+    from huggingface_hub import hf_hub_download
+
+    synth = pipeline(voice[0])
+    path = cached_asset(f"voices/{voice}.pt", hf_hub_download)
+    samples, marks = speech(synth, text, path)
+    return package(samples, RATE, pointers([text], marks))
+
+
+def passage(
+    text: str,
+    voice: str,
+    lang: str = "",
+    quick: bool = False,
+    gone: Callable[[], bool] = lambda: False,
+) -> bytes:
+    """Return narration from the cache, or synthesize one passage at a time.
+
+    Raises:
+        Cancelled: If the reader left before the passage was ready.
+    """
+    payload = recall(text, voice, lang)
     if payload is None:
         with LOCK:
+            if gone():
+                raise Cancelled
             # A parallel request may have finished the same passage meanwhile.
-            payload = recall(text, voice)
+            payload = recall(text, voice, lang)
             if payload is None:
-                payload = narrate(text, voice)
-                store(text, voice, payload)
+                payload = narrate(text, voice, lang, quick, gone)
+                store(text, voice, payload, lang)
     return payload
+
+
+def offer() -> str:
+    """Describe the installed engines for the reader page, as URL-safe Base64.
+
+    The page starts with the first one that speaks the language.
+    """
+    engines = [
+        {
+            "label": engine.label,
+            "download": "" if engine.folder() else engine.size,
+            "langs": sorted(engine.languages) if engine.languages else None,
+            "voices": engine.voices(),
+        }
+        for engine in sorted(ENGINES.values(), key=lambda e: not e.suits())
+        if engine.installed()
+    ]
+    data = json.dumps(engines, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(data).decode().rstrip("=") if engines else ""
 
 
 class SpeechServer(ThreadingHTTPServer):
@@ -230,6 +337,19 @@ class SpeechServer(ThreadingHTTPServer):
 
     key: str
     used: float
+    spoke: float = 0.0
+
+    def service_actions(self) -> None:
+        """Unload large models after a while without speech."""
+        if self.spoke and time.monotonic() - self.spoke > RESTING:
+            if LOCK.acquire(blocking=False):
+                try:
+                    self.spoke = 0.0
+                    for engine in ENGINES.values():
+                        engine.release()
+                    free_memory()
+                finally:
+                    LOCK.release()
 
 
 class SpeechHandler(BaseHTTPRequestHandler):
@@ -262,6 +382,14 @@ class SpeechHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def gone(self) -> bool:
+        """Tell whether the page has closed this connection."""
+        try:
+            ready, _, _ = select.select([self.connection], [], [], 0)
+            return bool(ready) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
+
     def do_OPTIONS(self) -> None:
         """Answer the browser's preflight request."""
         if self.valid():
@@ -285,23 +413,28 @@ class SpeechHandler(BaseHTTPRequestHandler):
             if not 0 < size <= 4096:
                 raise ValueError
             data = json.loads(self.rfile.read(size))
-            text, voice = data["text"], data["voice"]
+            text, voice, lang = data["text"], data["voice"], data.get("lang", "")
             if (
                 not isinstance(text, str)
                 or not 0 < len(text) <= 500
-                or voice not in VOICE_IDS
+                or not known_voice(voice, lang)
             ):
                 raise ValueError
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError, AttributeError):
             self.reply(400, b'{"error":"Invalid voice or passage"}')
             return
         try:
-            payload = passage(text, voice)
+            payload = passage(text, voice, lang, bool(data.get("quick")), self.gone)
+        except Cancelled:
+            return
+        except Downloading as exc:
+            self.reply(202, json.dumps({"wait": str(exc)}).encode())
+            return
         except Exception as exc:
             self.reply(500, json.dumps({"error": str(exc)[:240]}).encode())
             return
         finally:
-            self.server.used = time.monotonic()
+            self.server.used = self.server.spoke = time.monotonic()
         self.reply(200, payload)
 
 
@@ -311,10 +444,13 @@ def serve() -> None:
         server.timeout = 5
         server.key = secrets.token_urlsafe(32)
         server.used = time.monotonic()
-        print(f"live={server.server_port}.{server.key}", flush=True)
+        engines = offer()
+        suffix = "." + engines if engines else ""
+        print(f"live={server.server_port}.{server.key}{suffix}", flush=True)
         sys.stdout = open(os.devnull, "w")
         while time.monotonic() - server.used < IDLE or LOCK.locked():
             server.handle_request()
+            server.service_actions()
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["serve"]:

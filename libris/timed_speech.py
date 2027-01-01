@@ -1,4 +1,4 @@
-"""Kokoro speech with word times.
+"""Speech with word times.
 
 This file runs under the Book2Speech Python interpreter, so it imports nothing
 from the rest of Libris.
@@ -140,6 +140,87 @@ def estimate_words(text: str, phonemes: str, durations: Sequence[float]) -> list
                 spans.append((voiced[first], voiced[last] + 1))
         # times[i] is where phoneme i starts, since entry 0 is the lead-in.
         marks.extend((word, times[a], times[b]) for word, (a, b) in zip(words, spans))
+    return marks
+
+
+def pauses(samples: np.ndarray, rate: int) -> list[tuple[float, float]]:
+    """Find the silent stretches of a recording in seconds.
+
+    The first and last always reach the ends of the recording, and may be empty.
+    """
+    import numpy as np
+
+    step = rate // 100
+    count = max(1, len(samples) // step)
+    blocks = np.resize(samples[: count * step], (count, step))
+    level = np.sqrt((blocks.astype(np.float64) ** 2).mean(axis=1))
+    loud = np.flatnonzero(level > level.max() * 0.03)
+    total = len(samples) / rate
+    if not loud.size:
+        return [(0.0, total), (total, total)]
+    gaps = [
+        (float(a + 1) / 100, float(b) / 100)
+        for a, b in zip(loud, loud[1:])
+        if b - a > 12  # Shorter silences belong to consonants such as k and t.
+    ]
+    return [(0.0, float(loud[0]) / 100), *gaps, (float(loud[-1] + 1) / 100, total)]
+
+
+def share_words(text: str, samples: np.ndarray, rate: int) -> list[Mark]:
+    """Estimate word times for an engine that reports none.
+
+    Punctuation marks are assigned to the pauses that suit them best. The words
+    between two of those pauses share the speech there by length.
+    """
+    words = list(WORD.finditer(text))
+    if not words:
+        return []
+    # Digits stand for whole words, so they take longer than letters.
+    sizes = [1 + sum(5 if c.isdigit() else 1 for c in w.group()) for w in words]
+    edges = [0, *accumulate(sizes)]
+    (_, begin), *gaps, (finish, _) = pauses(samples, rate)
+
+    def voiced(start: float, end: float) -> float:
+        silent = sum(max(0.0, min(end, b) - max(start, a)) for a, b in gaps)
+        return end - start - silent
+
+    pace = max(voiced(begin, finish), 0.01) / edges[-1]
+    # Each stop is a word count with the pause that may follow that many words.
+    stops = [(0, 0.0, begin)]
+    for i, (word, after) in enumerate(zip(words, words[1:]), 1):
+        if text[word.end() : after.start()].strip():
+            stops.extend((i, start, end) for start, end in gaps)
+    stops.append((len(words), finish, finish))
+    # Find the cheapest path from the first stop to the last. A pause used is
+    # rewarded, and speech that is too long or too short for its words costs.
+    best: list[tuple[float, int] | None] = [(0.0, 0)]
+    for j, (count, start, _) in enumerate(stops[1:], 1):
+        options = []
+        for i in range(j):
+            known = best[i]
+            done, _, end = stops[i]
+            if (
+                known
+                and done < count
+                and (end < start or (i == 0 and count == len(words)))
+            ):
+                wanted = (edges[count] - edges[done]) * pace
+                miss = voiced(end, start) - wanted
+                options.append((known[0] + miss * miss / wanted - 0.15, i))
+        best.append(min(options, default=None))
+    path = [len(stops) - 1]
+    while path[-1]:
+        step = best[path[-1]]
+        assert step is not None
+        path.append(step[1])
+    path.reverse()
+    marks: list[Mark] = []
+    for i, j in zip(path, path[1:]):
+        (done, _, start), (count, end, _) = stops[i], stops[j]
+        scale = (end - start) / (edges[count] - edges[done])
+        for n in range(done, count):
+            a, b = (start + (edges[k] - edges[done]) * scale for k in (n, n + 1))
+            marks.append((words[n].group(), a, b))
     return marks
 
 

@@ -74,7 +74,7 @@ class CacheTests(SpeechCase):
     def test_passage_is_spoken_once_per_voice(self):
         spoken = []
 
-        def narrate(text, voice):
+        def narrate(text, voice, lang, quick, gone):
             spoken.append(voice)
             return voice.encode()
 
@@ -164,9 +164,12 @@ class ServerTests(SpeechCase):
                 with self.subTest(data=data):
                     self.assertEqual(self.post(server, "/speak", data)[0], 400)
             narrate.assert_not_called()
-            data = {"text": "Hola", "voice": "ef_dora"}
+            data = {"text": "Hola", "voice": "ef_dora", "lang": "es", "quick": True}
             self.assertEqual(self.post(server, "/speak", data), (200, b"{}"))
-            narrate.assert_called_once_with("Hola", "ef_dora")
+            narrate.assert_called_once()
+            self.assertEqual(
+                narrate.call_args.args[:4], ("Hola", "ef_dora", "es", True)
+            )
             narrate.side_effect = RuntimeError(live.EXTRAS["j"])
             status, body = self.post(
                 server, "/speak", {"text": "本", "voice": "jf_alpha"}
@@ -176,7 +179,12 @@ class ServerTests(SpeechCase):
 
     def test_standalone_worker(self):
         started = []
-        with patch.object(live, "interpreter", return_value=sys.executable):
+        # The worker looks for installed engines, but not in the real home folder.
+        home = dict.fromkeys(("HOME", "USERPROFILE", "HF_HOME"), str(self.root))
+        with (
+            patch.object(live, "interpreter", return_value=sys.executable),
+            patch.dict(os.environ, home),
+        ):
             url = live.reader_url(
                 self.root / "index.html", "read", on_start=started.append
             )
@@ -184,7 +192,7 @@ class ServerTests(SpeechCase):
         self.addCleanup(started[0].kill)
         fragment, _, session = url.partition("#")[2].partition("&live=")
         self.assertEqual(fragment, "read")
-        port, _, key = session.partition(".")
+        port, key, *_ = session.split(".")
         worker = SimpleNamespace(server_port=int(port), key=key)
         self.assertEqual(self.post(worker, "/ping"), (204, b""))
         self.assertIsNone(started[0].poll())
@@ -313,9 +321,16 @@ class PlaybackTests(SpeechCase):
         self.durations = {}
         self.failures = {}
         self.held = {}
+        self.requests = []
+        self.download = ""
+        # Only Kokoro, whatever is installed on this computer.
+        self.patch(live, "ENGINES", {})
 
-        def narrate(text, voice):
+        def narrate(text, voice, lang, quick, gone):
             self.spoken.append(text)
+            self.requests.append((text, voice, lang, quick))
+            if self.download:
+                raise live.Downloading(self.download)
             if text in self.held:
                 self.held[text].wait(10)
             if self.failures.get(text):
@@ -333,7 +348,10 @@ class PlaybackTests(SpeechCase):
             dict(
                 reader.chapter(f"Chapter {c}"),
                 rows=[
-                    [f"Sor {i}", " ".join(f"p{c}q{i}q{n}" for n in range(30)), True]
+                    [
+                        *(" ".join(f"{x}{c}q{i}q{n}" for n in range(30)) for x in "sp"),
+                        True,
+                    ]
                     for i in range(count)
                 ],
             )
@@ -353,7 +371,10 @@ class PlaybackTests(SpeechCase):
         page.set_default_timeout(10000)
         self.errors = []
         page.on("pageerror", lambda error: self.errors.append(str(error)))
-        page.goto(index.as_uri() + f"#x&live={server.server_port}.{server.key}")
+        session = f"{server.server_port}.{server.key}"
+        if offer := live.offer():
+            session += "." + offer
+        page.goto(f"{index.as_uri()}#x&live={session}")
         page.wait_for_selector(".word")
         page.evaluate("""() => {
           window.played=[];
@@ -392,6 +413,7 @@ class PlaybackTests(SpeechCase):
         # Ten passages wait behind the first one, which is still playing.
         self.assertGreater(len(first), 11)
         self.assertEqual(self.spoken, first[:11])
+        self.assertEqual({r[1:3] for r in self.requests}, {("ef_dora", "es")})
         self.assertEqual(page.evaluate("played"), first[:1])
         # Near the end of a chapter, the next one is prepared as well.
         page.evaluate("jump(15,true)")
@@ -437,3 +459,84 @@ class PlaybackTests(SpeechCase):
         self.assertEqual(self.spoken.count(first[3]), 3)
         self.assertEqual(page.inner_text("#status"), "")
         self.assertEqual(self.errors, [])
+
+    def test_engines_beside_kokoro(self):
+        from tests.test_engines import FakeEngine
+
+        omni = FakeEngine("omni", ready=False, female="", ősz="")
+        zonos = FakeEngine(
+            "zonos", languages=["es", "hu"], Savannah="en", Ginevra="it", Ági="hu"
+        )
+        german = FakeEngine("german", languages=["de"])
+        self.patch(live, "ENGINES", {e.key: e for e in (omni, zonos, german)})
+        self.seconds, self.download = 60, "Downloading the voice"
+        page, _ = self.open(16)
+        self.assertRegex(page.url, "#x$")
+        first = page.evaluate("passages(0,0).map(b => b.text.trim())")
+
+        def groups():
+            return page.eval_on_selector_all(
+                "#preset optgroup",
+                "groups => groups.map(g => [g.label,[...g.children].map(o => o.value)])",
+            )
+
+        # Kokoro does not speak Hungarian, and native voices come first.
+        self.assertEqual(page.input_value("#language"), "hu")
+        self.assertEqual(page.inner_text("#voice option:checked"), "Live voice")
+        offered = [
+            ["Omni · 1 GB download", ["omni:female", "omni:ősz"]],
+            ["Zonos", ["zonos:Ági", "zonos:Savannah", "zonos:Ginevra"]],
+        ]
+        self.assertEqual(groups(), offered)
+        self.assertIn("downloads 1 GB", page.inner_text("#status"))
+
+        # Poll without delay. Waiting must not use up the two attempts.
+        page.evaluate("""() => {
+          const timer=setTimeout;
+          window.setTimeout=(f,ms)=>timer(f,ms===2000 ? 20 : ms);
+        }""")
+        page.click("#speak")
+        page.wait_for_function(
+            "document.querySelector('#status').textContent==='Downloading the voice'"
+        )
+        while len(self.requests) < 4:
+            page.wait_for_timeout(10)
+        self.assertEqual(page.evaluate("played"), [])
+        self.download = ""
+        page.wait_for_function("liveJob?.ready[1] && !liveJob.filling")
+        self.assertRegex(page.inner_text("#status"), r"^Omni · 1 / \d+$")
+
+        def quick(voice):
+            """Return the passages that were requested in a hurry."""
+            calls = [r for r in self.requests if r[1] == voice][-11:]
+            self.assertEqual([r[0] for r in calls], first[:11])
+            self.assertEqual({r[2] for r in calls}, {"hu"})
+            hurry = [r[3] for r in calls]
+            self.assertEqual(hurry, sorted(hurry, reverse=True))
+            return first[: sum(hurry)]
+
+        # Speed matters until about 20 seconds are ready, at 15 letters each.
+        length = len(" ".join(quick("omni:female")[:-1]))
+        self.assertTrue(200 < length < 400, length)
+        page.select_option("#preset", "zonos:Ági")
+        page.select_option("#rate", "2")
+        page.click("#speak")
+        page.wait_for_function("liveJob?.ready[1] && !liveJob.filling")
+        self.assertRegex(page.inner_text("#status"), "^Zonos · ")
+        self.assertGreater(len(" ".join(quick("zonos:Ági")[:-1])), length)
+        page.reload()
+        page.wait_for_selector(".word")
+        self.assertEqual(page.evaluate("state.presets.hu"), "zonos:Ági")
+        self.assertEqual(self.errors, [])
+
+    def test_kokoro_comes_first_in_its_languages(self):
+        from tests.test_engines import FakeEngine
+
+        self.patch(live, "ENGINES", {"omni": FakeEngine("omni")})
+        page, _ = self.open(2)
+        page.select_option("#language", "es")
+        labels = "groups => groups.map(g => g.label)"
+        self.assertEqual(
+            page.eval_on_selector_all("#preset optgroup", labels), ["Kokoro", "Omni"]
+        )
+        self.assertEqual(page.input_value("#preset"), live.default_voice("es"))

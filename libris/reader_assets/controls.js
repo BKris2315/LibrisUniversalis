@@ -23,7 +23,7 @@ function narrationOptions() {
   source.replaceChildren();
   if (side===0 && chapter.rows[0][3]) source.add(new Option("Synced audio","sync"));
   if (chapter.audio[position.spoken]) source.add(new Option("Recording",position.spoken));
-  if (endpoint && liveVoices(position.spoken)) source.add(new Option("Kokoro live","live:"+side));
+  if (endpoint && liveVoices(position.spoken)) source.add(new Option("Live voice","live:"+side));
   if (synth) source.add(new Option("Device voice","tts:"+side));
   if ([...source.options].some(o=>o.value===position.engine)) source.value=position.engine;
   source.hidden=!source.options.length;

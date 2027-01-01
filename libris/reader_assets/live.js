@@ -1,10 +1,16 @@
 "use strict";
 // Desktop launchers provide an ephemeral loopback endpoint. No service is
 // contacted for standalone shelves or for ordinary audio playback.
-const sessionMatch = location.hash.match(/&live=(\d+)\.([\w-]+)$/);
+const sessionMatch = location.hash.match(/&live=(\d+)\.([\w-]+)(?:\.([\w-]+))?$/);
 let endpoint=null, liveJob=null;
+// Engines beside Kokoro that the worker found: label, download, langs and voices.
+let engines=[];
 if (sessionMatch && location.protocol==="file:") {
   endpoint={url:"http://127.0.0.1:"+sessionMatch[1]+"/speak",key:sessionMatch[2]};
+  if(sessionMatch[3]) {
+    const bytes=atob(sessionMatch[3].replace(/-/g,"+").replace(/_/g,"/"));
+    engines=JSON.parse(new TextDecoder().decode(Uint8Array.from(bytes,c=>c.charCodeAt(0))));
+  }
   history.replaceState(null,"",location.href.split("&live=")[0]);
 }
 // Passages kept ready beyond the current one, about three minutes of speech.
@@ -12,7 +18,22 @@ if (sessionMatch && location.protocol==="file:") {
 const AHEAD=10;
 const voices=JSON.parse($("#voicesData").textContent);
 const baseLang=code=>code.split("-")[0];
-const liveVoices=code=>Object.hasOwn(voices,baseLang(code)) ? voices[baseLang(code)] : null;
+// The engines that speak a language, each with its voices by ID, or null.
+function liveVoices(code) {
+  const lang=baseLang(code);
+  const groups=[];
+  if(Object.hasOwn(voices,lang))groups.push({label:"Kokoro",download:"",voices:voices[lang]});
+  for(const engine of engines) {
+    if(engine.langs && !engine.langs.includes(lang))continue;
+    // Native speakers first, then voices made for any language.
+    const rank=voice=>voice.lang===lang ? 0 : voice.lang ? 2 : 1;
+    const sorted=Object.entries(engine.voices).sort((a,b)=>rank(a[1])-rank(b[1]));
+    groups.push({label:engine.label,download:engine.download,
+      voices:Object.fromEntries(sorted.map(([id,voice])=>[id,voice.label]))});
+  }
+  return groups.length ? groups : null;
+}
+const engineOf=(groups,id)=>groups.find(group=>Object.hasOwn(group.voices,id));
 state.presets??=state.preset ? {en:state.preset} : {};
 // A paused reader sends nothing else. Without this the worker would expire.
 if(endpoint) setInterval(()=>{
@@ -25,19 +46,27 @@ function liveControls() {
   preset.hidden=!live;
   if(!live)return;
   const lang=baseLang(book.langs[+$("#voice").value.split(":")[1]]);
-  const choices=liveVoices(lang);
-  preset.replaceChildren(...Object.entries(choices).map(([id,name])=>new Option(name,id)));
-  if(Object.hasOwn(choices,state.presets[lang]))preset.value=state.presets[lang];
+  const groups=liveVoices(lang);
+  preset.replaceChildren(...groups.map(group=>{
+    const list=document.createElement("optgroup");
+    list.label=group.label+(group.download ? " · "+group.download+" download" : "");
+    list.append(...Object.entries(group.voices).map(([id,name])=>new Option(name,id)));
+    return list;
+  }));
+  if(engineOf(groups,state.presets[lang]))preset.value=state.presets[lang];
   $("#speak").disabled=false;
-  $("#status").textContent="Kokoro · loads on first play";
+  const engine=engineOf(groups,preset.value);
+  $("#status").textContent=engine.label+(engine.download
+    ? " · downloads "+engine.download+" on first play" : " · loads on first play");
   $("#speak").textContent="▶ Play";
 }
 // Split rows into passages for the worker. The first is short so speech starts
 // quickly, and the next ones grow gradually so each is ready before the last one
-// ends. Chinese and Japanese characters each take longer to say.
+// ends. Chinese, Japanese and Korean characters each take longer to say.
+const pace=code=>["ja","zh","ko"].includes(baseLang(code)) ? 0.35 : 1;
 function passages(side,start,rows=chapter.rows) {
   const blocks=[];
-  const base=["ja","zh"].includes(baseLang(book.langs[side])) ? 0.35 : 1;
+  const base=pace(book.langs[side]);
   const size=full=>base*full*Math.min(1,(blocks.length+2)/6);
   let current={text:"",map:[]};
   function flush() {
@@ -71,14 +100,21 @@ function stopLive() {
   $("#speak").textContent="▶ Play";
   $("#status").textContent="";
 }
-async function requestPassage(job,block) {
+async function requestPassage(job,block,quick) {
   let failure;
   for(let attempt=0;attempt<2;attempt++) {
     try {
       const response=await fetch(endpoint.url,{method:"POST",signal:job.controller.signal,
         headers:{"Content-Type":"application/json","X-Libris-Key":endpoint.key},
-        body:JSON.stringify({voice:job.voice,text:block.text.trim()})});
+        body:JSON.stringify({voice:job.voice,lang:job.lang,quick,text:block.text.trim()})});
       const result=await response.json();
+      if(result.wait) {
+        // The model is downloading, which is no failed attempt.
+        if(liveJob===job)$("#status").textContent=result.wait;
+        await new Promise(done=>setTimeout(done,2000));
+        attempt--;
+        continue;
+      }
       if(!response.ok) throw Error(result.error||"Unable to load voice");
       return result;
     } catch(error) {
@@ -106,7 +142,10 @@ async function fill(job) {
     let i=job.index;
     while(job.ready[i])i++;
     if(i>=job.queue.length || i>job.index+AHEAD)break;
-    job.ready[i]=requestPassage(job,job.queue[i]);
+    // With less than about 20 seconds of speech ahead, speed matters more than quality.
+    const ahead=job.queue.slice(job.index,i).reduce((sum,block)=>sum+block.text.length,0);
+    const quick=ahead<300*pace(job.lang)*Number($("#rate").value);
+    job.ready[i]=requestPassage(job,job.queue[i],quick);
     const result=await job.ready[i];
     if(result.error) {
       // Try again on arrival. An error ahead must not interrupt this passage.
@@ -127,14 +166,14 @@ async function playBlock(job,index) {
   let result=await job.ready[index];
   if(result.error && prepared && liveJob===job) {
     // It failed while this was still ahead, so it deserves a fresh attempt.
-    result=await requestPassage(job,job.blocks[index]);
+    result=await requestPassage(job,job.blocks[index],true);
     if(!result.error)fill(job);
   }
   if(liveJob!==job)return;
   job.waiting=false;
   if(result.error) {
     stopLive();
-    $("#status").textContent=result.error==="Failed to fetch"?"Reopen the desktop reader to reconnect Kokoro.":result.error;
+    $("#status").textContent=result.error==="Failed to fetch"?"Reopen the desktop reader to reconnect the voice.":result.error;
     return;
   }
   const player=job.player;
@@ -166,7 +205,7 @@ async function playBlock(job,index) {
   try {
     await player.play();
     if(liveJob!==job)return;
-    $("#status").textContent="Kokoro · "+(index+1)+" / "+job.blocks.length;
+    $("#status").textContent=job.engine+" · "+(index+1)+" / "+job.blocks.length;
     $("#speak").textContent="Ⅱ Pause";
     follow();
   } catch {
@@ -185,7 +224,10 @@ function toggleLive() {
   const blocks=passages(side,position.row);
   if(!blocks.length)return;
   const next=nextChapter(side);
-  liveJob={side,voice:$("#preset").value,blocks,next,index:0,ready:[],filling:false,waiting:true,
+  const lang=baseLang(book.langs[side]);
+  const voice=$("#preset").value;
+  const engine=engineOf(liveVoices(lang),voice);
+  liveJob={side,lang,voice,engine:engine.label,blocks,next,index:0,ready:[],filling:false,waiting:true,
     queue:blocks.concat(next ? next.blocks.slice(0,3) : []),
     player:new Audio(),controller:new AbortController()};
   $("#speak").textContent="Cancel";

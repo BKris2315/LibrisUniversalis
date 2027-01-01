@@ -13,7 +13,7 @@ Try the [sample input](examples/story.txt) or download and open the [Spanish](ex
 
 Open **Library → New bilingual book**. Choose the book in the language you want to read and in the language you know, each from a file, your shelf or an online search. Libris matches the two editions sentence by sentence, even if they break paragraphs or mark dialogue differently. If you have only one edition, a model translates it. Then [save the result as a bilingual EPUB, PDF or other file](docs/reader.md#export-a-bilingual-book).
 
-The desktop reader can [narrate eight languages on demand](docs/reader.md#listen-as-you-read) using Book2Speech and Kokoro. Choose **Listen in** to hear one language while reading both. Highlight a paragraph to start there, or drag the progress bar to move through a chapter. [Settings and keyboard shortcuts](docs/reader.md#settings-and-shortcuts) are available across the desktop app.
+The desktop reader can [narrate on demand](docs/reader.md#listen-as-you-read) using Book2Speech with Kokoro in eight languages, or with OmniVoice or Zonos3 Mini in many more, including Hungarian. Choose **Listen in** to hear one language while reading both. Highlight a paragraph to start there, or drag the progress bar to move through a chapter. [Settings and keyboard shortcuts](docs/reader.md#settings-and-shortcuts) are available across the desktop app.
 
 ![Libris reading a bilingual chapter with English narration](docs/images/live-reader.png)
 
