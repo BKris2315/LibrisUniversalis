@@ -91,6 +91,8 @@ class Model:
         if source and source.origin:
             own = Path(source.origin).parents[1] / ".hf-cache" / "hub"
             places.append(str(own))
+        # Without the patterns, the files that were left out count as missing.
+        options = {"allow_patterns": self.files} if self.files else {}
         for place in places:
             try:
                 path = snapshot_download(
@@ -98,6 +100,7 @@ class Model:
                     revision=self.revision,
                     cache_dir=place,
                     local_files_only=True,
+                    **options,
                 )
             except Exception:  # Not in this cache.
                 continue
@@ -157,7 +160,7 @@ class Listener(Model):
     idea of the language and write it down. They run on the processor.
     """
 
-    label = "the speech checker"
+    label = "speech checker"
     size = "1.3 GB"
     weights = "pytorch_model.bin"
     files = ["*.json", weights]

@@ -1,6 +1,7 @@
 import base64
 import contextlib
 import hashlib
+import importlib
 import json
 import os
 import socket
@@ -8,6 +9,7 @@ import sys
 import threading
 import time
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -145,6 +147,52 @@ class DownloadTests(EngineCase):
                         engine.model_folder()
             self.assertEqual(engine.model_folder(), str(folder))
         self.assertEqual(fetched, [(engine.repo, engine.revision)] * 3)
+
+    @unittest.skipUnless(find_spec("huggingface_hub"), "Requires huggingface_hub")
+    def test_partial_download_is_found_again(self):
+        listener, commit = engines.Listener(), "a" * 40
+        listener.repo = "someone/listener"
+        store = self.root / "models--someone--listener"
+        snapshot = store / "snapshots" / commit
+        for folder in (snapshot, store / "refs", store / "trees"):
+            folder.mkdir(parents=True)
+        (store / "refs" / "main").write_text(commit)
+        wanted = ["config.json", "vocab.json", "pytorch_model.bin"]
+        for name in wanted:
+            (snapshot / name).touch()
+        # The library lists the whole repository, also what was left out.
+        names = [*wanted, "README.md", "flax_model.msgpack"]
+        files = {name: {"size": 0, "blob_id": "b" * 40} for name in names}
+        (store / "trees" / f"{commit}.json").write_text(
+            json.dumps({"format_version": 1, "files": files})
+        )
+        with patch.dict(sys.modules):
+            del sys.modules["huggingface_hub"]  # Use the real one here.
+            constants = importlib.import_module("huggingface_hub.constants")
+            with patch.object(constants, "HF_HUB_CACHE", str(self.root)):
+                self.assertEqual(listener.folder(), str(snapshot.resolve()))
+
+    def test_lookup_asks_for_the_downloaded_files(self):
+        for engine, files in (
+            (engines.Listener(), ["*.json", "pytorch_model.bin"]),
+            (engines.Zonos(), None),
+        ):
+            engine.repo = "someone/model"
+            folder, asked = self.root / type(engine).__name__, []
+
+            def snapshot(repo, local_files_only=False, allow_patterns=None, **options):
+                asked.append((local_files_only, allow_patterns))
+                folder.mkdir(exist_ok=True)
+                (folder / engine.weights).touch()
+                return str(folder)
+
+            with (
+                self.subTest(engine=engine.label),
+                modules(huggingface_hub={"snapshot_download": snapshot}),
+            ):
+                engine.fetch()
+                self.assertEqual(engine.failure, "")
+                self.assertEqual(asked, [(False, files), (True, files)])
 
     def test_omnivoice_needs_a_graphics_card(self):
         engine = engines.OmniVoice()
